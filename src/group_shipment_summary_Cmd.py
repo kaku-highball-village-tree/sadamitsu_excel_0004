@@ -4,8 +4,10 @@
 import argparse
 import calendar
 import csv
+from contextlib import ExitStack
 from copy import copy
 import os
+import posixpath
 import re
 import shutil
 import sys
@@ -14,6 +16,10 @@ import unicodedata
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
 from typing import Any, Dict, List, NoReturn, Optional, Tuple
+from xml.etree import ElementTree
+from xml.parsers import expat
+from xml.sax.saxutils import escape, quoteattr
+from zipfile import ZipFile
 
 from openpyxl import Workbook, load_workbook
 from openpyxl.cell.cell import Cell
@@ -925,7 +931,13 @@ def reporting_variety(
     arrFields: List[str], iYear: int, iMonth: int
 ) -> Tuple[str, str]:
     objVariety = (arrFields[15].strip(" \u3000\t"), arrFields[16].strip(" \u3000\t"))
-    if FREE_BROILER_START is None or not is_free_broiler_producer(arrFields[7]):
+    return classify_free_broiler(objVariety, arrFields[7], iYear, iMonth)
+
+
+def classify_free_broiler(
+    objVariety: Tuple[str, str], pszProducer: str, iYear: int, iMonth: int
+) -> Tuple[str, str]:
+    if FREE_BROILER_START is None or not is_free_broiler_producer(pszProducer):
         return objVariety
     if objVariety in (VARIETIES[3], FREE_BROILER):
         return FREE_BROILER if (iYear, iMonth) >= FREE_BROILER_START else VARIETIES[3]
@@ -18800,21 +18812,12 @@ def choose_free_broiler_start(
     return iYear + 1, 1
 
 
-def convert_excel_to_tsv(
-    pszOutputTsvPath: str,
-    pszInputExcelPath: str,
-    iVarietyChoice: Optional[int] = None,
-    bVarietyDialog: bool = False,
-) -> Tuple[int, int]:
-    global FREE_BROILER_START
-    FREE_BROILER_START = None
+def open_detail_worksheets(objBooks: ExitStack, pszPath: str) -> Tuple[Any, Any]:
     try:
-        objFormulaWorkbook = load_workbook(
-            pszInputExcelPath, data_only=False, read_only=False
-        )
-        objValueWorkbook = load_workbook(
-            pszInputExcelPath, data_only=True, read_only=False
-        )
+        objFormulaWorkbook = load_workbook(pszPath, data_only=False, read_only=False)
+        objBooks.callback(objFormulaWorkbook.close)
+        objValueWorkbook = load_workbook(pszPath, data_only=True, read_only=False)
+        objBooks.callback(objValueWorkbook.close)
     except Exception as objException:
         pszDetail: str = str(objException)
         pszCode: str = (
@@ -18824,17 +18827,212 @@ def convert_excel_to_tsv(
         )
         raise_conversion_error(pszCode, "failed to open Excel workbook. Detail = " + pszDetail)
 
+    if TARGET_SHEET_NAME not in objFormulaWorkbook.sheetnames:
+        raise_conversion_error(
+            "DETAIL_SHEET_NOT_FOUND",
+            "worksheet was not found. Sheet = " + TARGET_SHEET_NAME,
+        )
+    return objFormulaWorkbook[TARGET_SHEET_NAME], objValueWorkbook[TARGET_SHEET_NAME]
+
+
+def corrected_variety_cells(
+    objFormulaWorksheet: Any, objValueWorksheet: Any, iLastRow: int,
+) -> Dict[str, Tuple[str, bool]]:
+    """変更が必要なP・Qセルと、番号を数値で保存するかどうかを返します。"""
+    def cell_text(iRow: int, iColumn: int) -> str:
+        return format_cell_value(
+            objFormulaWorksheet.cell(iRow, iColumn),
+            objValueWorksheet.cell(iRow, iColumn).value,
+        ).strip()
+
+    dicCells: Dict[str, Tuple[str, bool]] = {}
+    for iRow in range(2, iLastRow + 1):
+        pszNumber = cell_text(iRow, 16)
+        if pszNumber not in {VARIETIES[3][0], FREE_BROILER[0]}:
+            continue
+        pszProducer = cell_text(iRow, 8)
+        if not is_free_broiler_producer(pszProducer):
+            continue
+        objVariety = (pszNumber, cell_text(iRow, 17))
+        if objVariety not in (VARIETIES[3], FREE_BROILER):
+            continue
+        iYear, iMonth = parse_year_month(cell_text(iRow, 1), cell_text(iRow, 2), iRow)
+        objCorrected = classify_free_broiler(objVariety, pszProducer, iYear, iMonth)
+        if objCorrected == objVariety:
+            continue
+        pszNewNumber, pszNewName = objCorrected
+        objNumberCell = objFormulaWorksheet.cell(iRow, 16)
+        bWriteNumber = (
+            objValueWorksheet.cell(iRow, 16).data_type == "n"
+            and format_cell_value(objNumberCell, int(pszNewNumber)).strip() == pszNewNumber
+        )
+        dicCells[f"P{iRow}"] = (pszNewNumber, bWriteNumber)
+        dicCells[f"Q{iRow}"] = (pszNewName, False)
+    return dicCells
+
+
+def detailed_sheet_archive_path(objArchive: ZipFile) -> str:
+    """ブックの関連情報から「詳細データ」のシートXMLを特定します。"""
+    objRoot = ElementTree.fromstring(objArchive.read("_rels/.rels"))
+    pszBookPath = next(
+        objRel.attrib["Target"].lstrip("/") for objRel in objRoot
+        if objRel.get("Type", "").endswith("/officeDocument")
+    )
+    objWorkbook = ElementTree.fromstring(objArchive.read(pszBookPath))
+    objSheet = next(
+        objNode for objNode in objWorkbook.findall("./{*}sheets/{*}sheet")
+        if objNode.get("name") == TARGET_SHEET_NAME
+    )
+    pszRelId = next(
+        pszValue for pszKey, pszValue in objSheet.attrib.items() if pszKey.endswith("}id")
+    )
+    pszDirectory, pszName = posixpath.split(pszBookPath)
+    pszRelationsPath = posixpath.join(pszDirectory, "_rels", pszName + ".rels")
+    objRelations = ElementTree.fromstring(objArchive.read(pszRelationsPath))
+    pszTarget = next(
+        objRel.attrib["Target"] for objRel in objRelations if objRel.get("Id") == pszRelId
+    )
+    return (
+        pszTarget.lstrip("/") if pszTarget.startswith("/")
+        else posixpath.normpath(posixpath.join(pszDirectory, pszTarget))
+    )
+
+
+def replace_variety_cells_in_xml(
+    objSheetXml: bytes, dicCells: Dict[str, Tuple[str, bool]],
+) -> bytes:
+    """シートXMLの対象セルだけを置き換え、他のセルや数式のキャッシュを保持します。"""
+    if objSheetXml.startswith((b"\xff\xfe", b"<\x00")):
+        pszEncoding = "utf-16-le"
+    elif objSheetXml.startswith((b"\xfe\xff", b"\x00<")):
+        pszEncoding = "utf-16-be"
+    else:
+        # UTF-8などのASCII互換形式では、文字参照で日本語も保持できます。
+        pszEncoding = "ascii"
+    objParser = expat.ParserCreate()
+    arrParents: List[str] = []
+    arrParts: List[bytes] = []
+    setReplaced = set()
+    iPreviousEnd = 0
+    objCell: Optional[Tuple[str, Dict[str, str], int]] = None
+    bFormula = False
+
+    def start(pszTag: str, dicAttrs: Dict[str, str]) -> None:
+        nonlocal objCell, bFormula
+        arrParents.append(pszTag.rsplit(":", 1)[-1])
+        if arrParents == ["worksheet", "sheetData", "row", "c"] and dicAttrs.get("r") in dicCells:
+            objCell = (pszTag, dicAttrs, objParser.CurrentByteIndex)
+            bFormula = False
+        elif objCell is not None and arrParents == ["worksheet", "sheetData", "row", "c", "f"]:
+            if dicAttrs.get("t", "normal") != "normal":
+                raise ValueError(f"セル{objCell[1]['r']}の共有数式または配列数式は修正できません。")
+            bFormula = True
+
+    def end(pszTag: str) -> None:
+        nonlocal objCell, iPreviousEnd
+        if objCell is not None and arrParents == ["worksheet", "sheetData", "row", "c"]:
+            pszCellTag, dicAttrs, iStart = objCell
+            pszAddress = dicAttrs["r"]
+            pszValue, bNumber = dicCells[pszAddress]
+            iClosingTag = objParser.CurrentByteIndex
+            if not objSheetXml.startswith(f"</{pszCellTag}".encode(pszEncoding), iClosingTag):
+                raise ValueError(f"セル{pszAddress}の終了タグを特定できません。")
+            objTagEnd = ">".encode(pszEncoding)
+            iEnd = objSheetXml.index(objTagEnd, iClosingTag) + len(objTagEnd)
+            pszPrefix = pszCellTag.rsplit(":", 1)[0] + ":" if ":" in pszCellTag else ""
+            pszEscapedValue = escape(pszValue)
+            if bFormula:
+                # 計算順序を保持しつつ、対象セルの数式と保存済み結果を修正値にします。
+                pszFormula = pszValue if bNumber else '"' + pszValue.replace('"', '""') + '"'
+                dicAttrs["t"] = "n" if bNumber else "str"
+                pszBody = (
+                    f"<{pszPrefix}f>{escape(pszFormula)}</{pszPrefix}f>"
+                    f"<{pszPrefix}v>{pszEscapedValue}</{pszPrefix}v>"
+                )
+            elif bNumber:
+                dicAttrs["t"] = "n"
+                pszBody = f"<{pszPrefix}v>{pszEscapedValue}</{pszPrefix}v>"
+            else:
+                dicAttrs["t"] = "inlineStr"
+                pszBody = f"<{pszPrefix}is><{pszPrefix}t>{pszEscapedValue}</{pszPrefix}t></{pszPrefix}is>"
+            pszAttrs = "".join(f" {pszKey}={quoteattr(pszAttr)}" for pszKey, pszAttr in dicAttrs.items())
+            arrParts.append(objSheetXml[iPreviousEnd:iStart])
+            arrParts.append(
+                f"<{pszTag}{pszAttrs}>{pszBody}</{pszTag}>".encode(pszEncoding, "xmlcharrefreplace")
+            )
+            iPreviousEnd = iEnd
+            setReplaced.add(pszAddress)
+            objCell = None
+        arrParents.pop()
+
+    objParser.StartElementHandler = start
+    objParser.EndElementHandler = end
+    objParser.Parse(objSheetXml, True)
+    if setReplaced != dicCells.keys():
+        raise ValueError("明細シートに修正対象セルが見つかりません。")
+    arrParts.append(objSheetXml[iPreviousEnd:])
+    return b"".join(arrParts)
+
+
+def create_corrected_variety_workbook(
+    pszInputPath: str, dicCells: Dict[str, Tuple[str, bool]],
+) -> str:
+    pszStem, pszExtension = os.path.splitext(pszInputPath)
+    pszStem += "_品種7_修正"
+    pszTemporaryPath = ""
+    pszReservedPath = ""
+    try:
+        iFileDescriptor, pszTemporaryPath = tempfile.mkstemp(
+            prefix="group_shipment_variety_", suffix=pszExtension,
+            dir=os.path.dirname(pszInputPath),
+        )
+        os.close(iFileDescriptor)
+        if dicCells:
+            with ZipFile(pszInputPath) as objInput, ZipFile(pszTemporaryPath, "w") as objOutput:
+                pszSheetPath = detailed_sheet_archive_path(objInput)
+                objOutput.comment = objInput.comment
+                for objEntry in objInput.infolist():
+                    objData = objInput.read(objEntry)
+                    if objEntry.filename == pszSheetPath:
+                        objData = replace_variety_cells_in_xml(objData, dicCells)
+                    objOutput.writestr(objEntry, objData)
+        else:
+            shutil.copyfile(pszInputPath, pszTemporaryPath)
+
+        iSuffix = 1
+        while True:
+            pszSuffix = "" if iSuffix == 1 else f"_{iSuffix:02d}"
+            pszOutputPath = pszStem + pszSuffix + pszExtension
+            try:
+                with open(pszOutputPath, "xb"):
+                    pszReservedPath = pszOutputPath
+                break
+            except FileExistsError:
+                iSuffix += 1
+        os.replace(pszTemporaryPath, pszOutputPath)
+        pszTemporaryPath = pszReservedPath = ""
+        return pszOutputPath
+    except Exception as objException:
+        raise_conversion_error("VARIETY_CORRECTED_EXCEL_FAILED", str(objException))
+    finally:
+        for pszPath in (pszTemporaryPath, pszReservedPath):
+            if pszPath and os.path.exists(pszPath):
+                os.remove(pszPath)
+
+
+def convert_excel_to_tsv(
+    pszOutputTsvPath: str,
+    pszInputExcelPath: str,
+    iVarietyChoice: Optional[int] = None,
+    bVarietyDialog: bool = False,
+) -> str:
+    global FREE_BROILER_START
+    FREE_BROILER_START = None
+    objBooks = ExitStack()
     pszTemporaryTsvPath: str = ""
     bOutputReserved: bool = False
     try:
-        if TARGET_SHEET_NAME not in objFormulaWorkbook.sheetnames:
-            raise_conversion_error(
-                "DETAIL_SHEET_NOT_FOUND",
-                "worksheet was not found. Sheet = " + TARGET_SHEET_NAME,
-            )
-
-        objFormulaWorksheet = objFormulaWorkbook[TARGET_SHEET_NAME]
-        objValueWorksheet = objValueWorkbook[TARGET_SHEET_NAME]
+        objFormulaWorksheet, objValueWorksheet = open_detail_worksheets(objBooks, pszInputExcelPath)
         objBounds = find_data_bounds(objFormulaWorksheet, objValueWorksheet)
         if objBounds is None:
             raise_conversion_error(
@@ -18845,6 +19043,13 @@ def convert_excel_to_tsv(
         FREE_BROILER_START = choose_free_broiler_start(
             objFormulaWorksheet, objValueWorksheet, iLastRow, iVarietyChoice, bVarietyDialog,
         )
+        if FREE_BROILER_START is not None:
+            dicCells = corrected_variety_cells(objFormulaWorksheet, objValueWorksheet, iLastRow)
+            objBooks.close()
+            del objFormulaWorksheet, objValueWorksheet
+            pszInputExcelPath = create_corrected_variety_workbook(pszInputExcelPath, dicCells)
+            print("品種7修正Excel: " + pszInputExcelPath)
+            objFormulaWorksheet, objValueWorksheet = open_detail_worksheets(objBooks, pszInputExcelPath)
 
         reserve_output_path(pszOutputTsvPath)
         bOutputReserved = True
@@ -18894,10 +19099,9 @@ def convert_excel_to_tsv(
         )
         print("出力行数: " + str(iLastRow))
         print("出力列数: " + str(iLastColumn))
-        return iLastRow, iLastColumn
+        return pszInputExcelPath
     finally:
-        objFormulaWorkbook.close()
-        objValueWorkbook.close()
+        objBooks.close()
         if pszTemporaryTsvPath and os.path.exists(pszTemporaryTsvPath):
             os.remove(pszTemporaryTsvPath)
         if bOutputReserved and os.path.exists(pszOutputTsvPath):
@@ -19773,12 +19977,12 @@ def main() -> int:
     except SystemExit as objException:
         return 0 if objException.code == 0 else 1
     pszOutputTsvPath: str = os.path.abspath(objArgs.output_tsv_path)
-    pszInputExcelPath: str = os.path.abspath(objArgs.input_excel_path)
+    pszOriginalExcelPath: str = os.path.abspath(objArgs.input_excel_path)
 
     try:
-        validate_paths(pszOutputTsvPath, pszInputExcelPath)
-        convert_excel_to_tsv(
-            pszOutputTsvPath, pszInputExcelPath, objArgs.variety_start, objArgs.variety_start_dialog
+        validate_paths(pszOutputTsvPath, pszOriginalExcelPath)
+        pszInputExcelPath = convert_excel_to_tsv(
+            pszOutputTsvPath, pszOriginalExcelPath, objArgs.variety_start, objArgs.variety_start_dialog
         )
         (
             arrMonthlyTsvPaths,
@@ -20230,7 +20434,7 @@ def main() -> int:
         )
         try:
             pszErrorPath: str = write_error_file(
-                pszInputExcelPath, pszErrorCode, pszErrorDetail
+                pszOriginalExcelPath, pszErrorCode, pszErrorDetail
             )
             print("Error file: " + pszErrorPath, file=sys.stderr)
         except Exception as objErrorFileException:

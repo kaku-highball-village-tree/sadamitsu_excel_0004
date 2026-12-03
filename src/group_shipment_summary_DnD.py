@@ -247,6 +247,12 @@ def run_excel_to_tsv(pszInputExcelPath: str) -> None:
         return
 
     pszStdOut: str = objCompletedProcess.stdout.strip()
+    pszCorrectedExcelLabel = "品種7修正Excel: "
+    pszCorrectedExcelPath = next(
+        (line[len(pszCorrectedExcelLabel):] for line in pszStdOut.splitlines()
+         if line.startswith(pszCorrectedExcelLabel)),
+        "",
+    )
     pszWarningFilePath: str = extract_warning_file_path(pszStdOut)
     arrPlanWarnings = [line for line in pszStdOut.splitlines() if line.startswith("step0018警告: ")]
     pszStep0018WarningPath = next(
@@ -267,6 +273,8 @@ def run_excel_to_tsv(pszInputExcelPath: str) -> None:
         + "\n\n元TSV:\n"
         + pszOutputTsvPath
     )
+    if pszCorrectedExcelPath:
+        pszMessage += "\n\n集計に使用した品種7修正Excel:\n" + pszCorrectedExcelPath
     arrDailyOperationPaths: List[str] = [
         pszLine[len("日別稼動判定ファイル: ") :]
         for pszLine in pszStdOut.splitlines()
