@@ -917,11 +917,15 @@ def split_varieties_for_year(iYear: int) -> List[Tuple[str, str]]:
     return SPLIT_VARIETIES + free_broiler_varieties(iYear)
 
 
+def is_free_broiler_producer(pszProducer: str) -> bool:
+    return FREE_BROILER_PRODUCER in pszProducer
+
+
 def reporting_variety(
     arrFields: List[str], iYear: int, iMonth: int
 ) -> Tuple[str, str]:
     objVariety = (arrFields[15].strip(" \u3000\t"), arrFields[16].strip(" \u3000\t"))
-    if FREE_BROILER_START is None or arrFields[7].strip() != FREE_BROILER_PRODUCER:
+    if FREE_BROILER_START is None or not is_free_broiler_producer(arrFields[7]):
         return objVariety
     if objVariety in (VARIETIES[3], FREE_BROILER):
         return FREE_BROILER if (iYear, iMonth) >= FREE_BROILER_START else VARIETIES[3]
@@ -18735,7 +18739,7 @@ def choose_free_broiler_start(
             raise_conversion_error(
                 "FREE_BROILER_BEFORE_2026", pszLocation + "。2025年12月以前は品種No.7を使用できません。"
             )
-        if pszProducer != FREE_BROILER_PRODUCER:
+        if not is_free_broiler_producer(pszProducer):
             raise_conversion_error(
                 "FREE_BROILER_INVALID_PRODUCER", pszLocation + "。品種No.7を使用できる生産者はカワフジのみです。"
             )
