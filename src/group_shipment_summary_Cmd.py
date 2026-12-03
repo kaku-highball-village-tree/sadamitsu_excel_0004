@@ -51,7 +51,7 @@ VARIETIES: List[Tuple[str, str]] = [
     ("1", "ブロイラー"),
 ]
 BROILER_BREAKDOWNS: List[Tuple[str, str]] = [
-    ("1", "ブロイラー（貞光分）"),
+    ("1", "ブロイラー(貞光分)"),
     ("1", "ブロイラー(外部購入)"),
 ]
 STEP0002_VARIETIES: List[Tuple[str, str]] = VARIETIES + BROILER_BREAKDOWNS
@@ -20453,7 +20453,7 @@ def main() -> int:
     print("step0002品種別ファイル数: " + str(len(arrVarietyTsvPaths)))
     for pszPath in arrVarietyTsvPaths:
         print("step0002品種別ファイル: " + pszPath)
-    print("品種集計順: 阿波尾鶏、赤どり、地養鳥、ブロイラー、ブロイラー（貞光分）、ブロイラー(外部購入)")
+    print("品種集計順: 阿波尾鶏、赤どり、地養鳥、ブロイラー、ブロイラー(貞光分)、ブロイラー(外部購入)")
     print("step0002グループ別ファイル数: " + str(len(arrAggregatedTsvPaths)))
     print("step0002総計ファイル数: " + str(len(arrTotalTsvPaths)))
     for pszPath in arrTotalTsvPaths:
