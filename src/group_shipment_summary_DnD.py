@@ -211,7 +211,10 @@ def run_excel_to_tsv(pszInputExcelPath: str) -> None:
         return
 
     pszOutputTsvPath: str = create_output_path(pszInputExcelPath)
-    arrCommand = [sys.executable, pszScriptPath, pszOutputTsvPath, pszInputExcelPath]
+    arrCommand = [
+        sys.executable, pszScriptPath, pszOutputTsvPath, pszInputExcelPath,
+        "--variety-start-dialog",
+    ]
     try:
         objCompletedProcess: subprocess.CompletedProcess[str] = subprocess.run(
             arrCommand,

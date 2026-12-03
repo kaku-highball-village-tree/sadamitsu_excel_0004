@@ -50,8 +50,11 @@ BROILER_BREAKDOWNS: List[Tuple[str, str]] = [
 ]
 STEP0002_VARIETIES: List[Tuple[str, str]] = VARIETIES + BROILER_BREAKDOWNS
 SPLIT_VARIETIES: List[Tuple[str, str]] = VARIETIES[:3] + BROILER_BREAKDOWNS
+FREE_BROILER = ("7", "ブロイラー(フリー)")
+FREE_BROILER_PRODUCER = "カワフジ"
+FREE_BROILER_START: Optional[Tuple[int, int]] = None
 VARIETY_NAME_PATTERN: str = "(" + "|".join(
-    re.escape(pszName) for _, pszName in SPLIT_VARIETIES
+    re.escape(pszName) for _, pszName in SPLIT_VARIETIES + [FREE_BROILER]
 ) + ")"
 AVERAGE_WEIGHT_COLUMN_INDEX = 3
 SHIPPING_COUNT_COLUMN_INDEX = 18
@@ -905,6 +908,26 @@ def write_step0002_tsv(
         )
 
 
+def free_broiler_varieties(iYear: int) -> List[Tuple[str, str]]:
+    """適用開始年から品種別の表に追加する品種を返します。"""
+    return [FREE_BROILER] if FREE_BROILER_START and iYear >= FREE_BROILER_START[0] else []
+
+
+def split_varieties_for_year(iYear: int) -> List[Tuple[str, str]]:
+    return SPLIT_VARIETIES + free_broiler_varieties(iYear)
+
+
+def reporting_variety(
+    arrFields: List[str], iYear: int, iMonth: int
+) -> Tuple[str, str]:
+    objVariety = (arrFields[15].strip(" \u3000\t"), arrFields[16].strip(" \u3000\t"))
+    if FREE_BROILER_START is None or arrFields[7].strip() != FREE_BROILER_PRODUCER:
+        return objVariety
+    if objVariety in (VARIETIES[3], FREE_BROILER):
+        return FREE_BROILER if (iYear, iMonth) >= FREE_BROILER_START else VARIETIES[3]
+    return objVariety
+
+
 def aggregate_step0001(
     pszInputPath: str,
     pszOutputPath: str,
@@ -927,7 +950,7 @@ def aggregate_step0001(
             "step0001 header must contain 64 columns. Actual = " + str(len(arrHeader)),
         )
 
-    arrCategories = VARIETIES if bVariety else GROUPS
+    arrCategories = VARIETIES + [FREE_BROILER] if bVariety else GROUPS
     iNumberColumnIndex, iNameColumnIndex = (15, 16) if bVariety else (10, 11)
     pszCategoryCode = "VARIETY" if bVariety else "GROUP"
     pszCategoryName = "variety" if bVariety else "group"
@@ -961,6 +984,8 @@ def aggregate_step0001(
 
         pszVarietyNumber: str = arrFields[iNumberColumnIndex].strip(" \u3000\t")
         pszVarietyName: str = arrFields[iNameColumnIndex].strip(" \u3000\t")
+        if bVariety:
+            pszVarietyNumber, pszVarietyName = reporting_variety(arrFields, iYear, iMonth)
         dicExpectedVarieties: Dict[str, str] = {
             pszName: pszNumber for pszNumber, pszName in arrCategories
         }
@@ -998,7 +1023,7 @@ def aggregate_step0001(
                 for iLineNumber, arrFields in dicRows["ブロイラー"]
                 if arrFields[10].strip(" \u3000\t") in arrGroupNumbers
             ]
-        arrCategories = STEP0002_VARIETIES
+        arrCategories = STEP0002_VARIETIES + free_broiler_varieties(iYear)
     arrOutputRows: List[str] = []
     for pszVarietyNumber, pszVarietyName in arrCategories:
         arrGroupRows = dicRows[pszVarietyName]
@@ -1016,6 +1041,11 @@ def aggregate_step0001(
             arrOutput[19] = ""
             for iColumnIndex in SUM_COLUMN_INDEXES:
                 arrOutput[iColumnIndex] = "0"
+            if ((pszVarietyNumber, pszVarietyName) == FREE_BROILER
+                    and FREE_BROILER_START is not None
+                    and (iYear, iMonth) < FREE_BROILER_START):
+                arrOutputRows.append("\t".join(arrOutput))
+                continue
             add_warning(
                 arrWarnings,
                 "MISSING_" + pszCategoryCode + "_DATA",
@@ -1538,7 +1568,7 @@ def extract_step0003_item_tsv(
     bVariety: bool = False,
 ) -> Tuple[int, int]:
     _, iFileYear, iFileMonth, _ = parse_step0002_file_name(pszInputPath, bVariety)
-    arrCategories = SPLIT_VARIETIES if bVariety else GROUPS
+    arrCategories = split_varieties_for_year(iFileYear) if bVariety else GROUPS
     iNumberColumnIndex, iNameColumnIndex = (15, 16) if bVariety else (10, 11)
     try:
         with open(pszInputPath, "r", encoding="utf-8", newline="") as objFile:
@@ -1573,16 +1603,20 @@ def extract_step0003_item_tsv(
                 + ", Actual = "
                 + arrHeader[iColumnIndex],
             )
-    if len(arrLines) != (len(STEP0002_VARIETIES) if bVariety else len(GROUPS)) + 1:
+    if len(arrLines) != (len(STEP0002_VARIETIES + free_broiler_varieties(iFileYear)) if bVariety else len(GROUPS)) + 1:
         raise_conversion_error(
             "INVALID_STEP0002_ROW_COUNT",
             "step0002 must contain one header and "
-            + ("six" if bVariety else "three") + " data rows. Actual rows = "
+            + str(len(STEP0002_VARIETIES + free_broiler_varieties(iFileYear)) if bVariety else len(GROUPS)) + " data rows. Actual rows = "
             + str(len(arrLines)),
         )
 
     arrOutputRows: List[str] = []
-    arrDataRowIndexes = [1, 2, 3, 5, 6] if bVariety else [1, 2, 3]
+    arrDataRowIndexes = [
+        i for i, objVariety in enumerate(
+            STEP0002_VARIETIES + free_broiler_varieties(iFileYear), start=1
+        ) if objVariety in arrCategories
+    ] if bVariety else [1, 2, 3]
     for iGroupIndex, (pszExpectedNumber, pszExpectedName) in zip(
         arrDataRowIndexes, arrCategories
     ):
@@ -1920,7 +1954,7 @@ def read_variety_converted_discard_weights(
     pszPath: str, iYear: int, iMonth: int
 ) -> Dict[Tuple[str, str], Decimal]:
     """既存の品種区分で、明細ごとの0.72換算・切り捨て重量を合計します。"""
-    dicTotals = {key: Decimal("0") for key in SPLIT_VARIETIES}
+    dicTotals = {key: Decimal("0") for key in split_varieties_for_year(iYear)}
     arrWeightItems = STEP0004_TOTAL_WEIGHT_ITEMS + ["予備３重量", "予備４重量"]
     pszContext = f"Year/month = {iYear:04d}/{iMonth:02d}; Path = {pszPath}"
     with open(pszPath, "r", encoding="utf-8-sig", newline="") as objFile:
@@ -1935,11 +1969,11 @@ def read_variety_converted_discard_weights(
             pszRowContext = pszContext + f"; Line = {iLine}"
             if len(arrFields) != 64:
                 raise_conversion_error("INVALID_VARIETY_WEIGHT_COLUMNS", pszRowContext)
-            objKey = (arrFields[15].strip(), arrFields[16].strip(" \u3000\t"))
+            objKey = reporting_variety(arrFields, iYear, iMonth)
             pszRowContext += "; Variety = " + str(objKey)
             try:
                 if (parse_year_month(arrFields[0], arrFields[1], iLine) != (iYear, iMonth)
-                        or objKey not in VARIETIES):
+                        or objKey not in VARIETIES + free_broiler_varieties(iYear)):
                     raise ValueError("year/month or variety did not match")
                 if objKey == ("1", "ブロイラー"):
                     pszGroup = arrFields[10].strip()
@@ -2049,7 +2083,7 @@ def create_step0007_variety_files(
             dicOutputRows: Dict[str, List[str]] = {
                 pszItemName: [] for pszItemName in arrOutputItems
             }
-            for objVarietyKey in SPLIT_VARIETIES:
+            for objVarietyKey in split_varieties_for_year(iYear):
                 arrCommonFields = dicItemRows["出荷羽数"][objVarietyKey][:4]
                 for pszItemName in arrRequiredItems:
                     if dicItemRows[pszItemName][objVarietyKey][:4] != arrCommonFields:
@@ -2204,7 +2238,7 @@ def create_step0003_variety_deduction_growth_rate_files(
                 True,
             )
             arrOutputRows: List[str] = []
-            for pszVarietyNumber, pszVarietyName in SPLIT_VARIETIES:
+            for pszVarietyNumber, pszVarietyName in split_varieties_for_year(iYear):
                 objVarietyKey = (pszVarietyNumber, pszVarietyName)
                 arrPlacementFields = dicPlacementRows[objVarietyKey]
                 arrProcessedFields = dicProcessedRows[objVarietyKey]
@@ -2315,7 +2349,7 @@ def create_step0003_variety_pre_discard_growth_rate_files(
                 True,
             )
             arrOutputRows: List[str] = []
-            for pszVarietyNumber, pszVarietyName in SPLIT_VARIETIES:
+            for pszVarietyNumber, pszVarietyName in split_varieties_for_year(iYear):
                 objVarietyKey = (pszVarietyNumber, pszVarietyName)
                 arrPlacementFields = dicPlacementRows[objVarietyKey]
                 arrShipmentFields = dicShipmentRows[objVarietyKey]
@@ -9060,20 +9094,23 @@ def create_total_count_history_named_copies(
 
 
 def apply_variety_deduction_summary_yearly_borders(pszExcelPath: str) -> None:
-    """見本と同じ48行の品種別控除廃棄表に罫線だけを設定します。"""
+    """見本と同じ構成の品種別控除廃棄表に罫線だけを設定します。"""
     objWorkbook = load_workbook(pszExcelPath)
     pszTemporaryPath = ""
     try:
         objWorksheet = objWorkbook["品種別"]
-        # 39行構成など、今回の見本と異なる表は変更しません。
-        if objWorksheet.max_row != 48:
+        iExtraRows = len(STEP0008_VARIETY_ITEM_NAMES) if objWorksheet["A33"].value == FREE_BROILER[1] else 0
+        iLastRow = 48 + iExtraRows
+        if objWorksheet.max_row != iLastRow:
             return
         objThin = Side(style="thin", color=Color(indexed=64))
         objMedium = Side(style="medium", color=Color(indexed=64))
         objDouble = Side(style="double", color=Color(indexed=64))
         objEmpty = Side()
-        arrSeparatorRows = {2, 8, 14, 20, 26, 32, 39}
-        for iRow in range(1, 49):
+        arrSeparatorRows = {2, 8, 14, 20, 26, 32, 39 + iExtraRows}
+        if iExtraRows:
+            arrSeparatorRows.add(32 + iExtraRows)
+        for iRow in range(1, iLastRow + 1):
             for iColumn in range(1, 16):
                 objWorksheet.cell(iRow, iColumn).border = Border(
                     left=objMedium if iColumn == 1 else objEmpty,
@@ -9083,11 +9120,11 @@ def apply_variety_deduction_summary_yearly_borders(pszExcelPath: str) -> None:
                         objThin if iColumn >= 3 else objEmpty
                     ),
                     top=(
-                        objMedium if iRow in {1, 42} else
+                        objMedium if iRow in {1, 42 + iExtraRows} else
                         objThin if iRow - 1 in arrSeparatorRows else objEmpty
                     ),
                     bottom=(
-                        objMedium if iRow in {41, 48} else
+                        objMedium if iRow in {41 + iExtraRows, iLastRow} else
                         objThin if iRow in arrSeparatorRows else objEmpty
                     ),
                     diagonal=Side(),
@@ -9955,7 +9992,7 @@ def read_step0003_for_step0004(
     iExpectedMonth: int,
     bVariety: bool = False,
 ) -> Dict[Tuple[str, str], List[str]]:
-    arrCategories = SPLIT_VARIETIES if bVariety else GROUPS
+    arrCategories = split_varieties_for_year(iExpectedYear) if bVariety else GROUPS
     try:
         with open(pszInputPath, "r", encoding="utf-8", newline="") as objFile:
             arrLines: List[str] = [strip_line_ending(pszLine) for pszLine in objFile]
@@ -10263,7 +10300,7 @@ def create_step0004_variety_files(
                     True,
                 )
 
-            for pszVarietyNumber, pszVarietyName in SPLIT_VARIETIES:
+            for pszVarietyNumber, pszVarietyName in split_varieties_for_year(iYear):
                 objVarietyKey = (pszVarietyNumber, pszVarietyName)
                 arrCommonFields = dicItemRows[STEP0004_VARIETY_ITEMS[0][0]][
                     objVarietyKey
@@ -10452,7 +10489,7 @@ def create_step0004_variety_deduction_files(
                     True,
                 )
 
-            for pszVarietyNumber, pszVarietyName in SPLIT_VARIETIES:
+            for pszVarietyNumber, pszVarietyName in split_varieties_for_year(iYear):
                 objVarietyKey = (pszVarietyNumber, pszVarietyName)
                 arrCommonFields = dicItemRows[
                     STEP0004_VARIETY_DEDUCTION_ITEMS[0][0]
@@ -10767,7 +10804,7 @@ def build_step0004_variety_path_map(
     setExpectedKeys = {
         (iYear, iMonth, pszVarietyNumber, pszVarietyName)
         for iYear, iMonth in arrStep0004YearMonths
-        for pszVarietyNumber, pszVarietyName in SPLIT_VARIETIES
+        for pszVarietyNumber, pszVarietyName in split_varieties_for_year(iYear)
     }
     dicPaths: Dict[Tuple[int, int, str, str], str] = {}
     for pszPath in arrStep0004Paths:
@@ -10784,7 +10821,7 @@ def build_step0004_variety_path_map(
         pszVarietyName = objMatch.group(1)
         iYear, iMonth = parse_year_month(objMatch.group(2), objMatch.group(3), 1)
         dicVarietyNumbers = {
-            pszName: pszNumber for pszNumber, pszName in SPLIT_VARIETIES
+            pszName: pszNumber for pszNumber, pszName in SPLIT_VARIETIES + [FREE_BROILER]
         }
         objKey = (
             iYear,
@@ -10904,7 +10941,7 @@ def create_step0005_variety_files(
                     if iTargetYear == iYear
                 }
             )
-            for pszVarietyNumber, pszVarietyName in SPLIT_VARIETIES:
+            for pszVarietyNumber, pszVarietyName in split_varieties_for_year(iYear):
                 pszCommonHeader = ""
                 arrRows: List[str] = []
                 for iMonth in arrMonths:
@@ -10992,10 +11029,10 @@ def build_step0004_variety_deduction_path_map(
     setExpectedKeys = {
         (iYear, iMonth, pszVarietyNumber, pszVarietyName)
         for iYear, iMonth in arrStep0004YearMonths
-        for pszVarietyNumber, pszVarietyName in SPLIT_VARIETIES
+        for pszVarietyNumber, pszVarietyName in split_varieties_for_year(iYear)
     }
     dicVarietyNumbers = {
-        pszName: pszNumber for pszNumber, pszName in SPLIT_VARIETIES
+        pszName: pszNumber for pszNumber, pszName in SPLIT_VARIETIES + [FREE_BROILER]
     }
     dicPaths: Dict[Tuple[int, int, str, str], str] = {}
     for pszPath in arrStep0004Paths:
@@ -11134,7 +11171,7 @@ def create_step0005_variety_deduction_files(
                     if iTargetYear == iYear
                 }
             )
-            for pszVarietyNumber, pszVarietyName in SPLIT_VARIETIES:
+            for pszVarietyNumber, pszVarietyName in split_varieties_for_year(iYear):
                 pszCommonHeader = ""
                 arrRows: List[str] = []
                 for iMonth in arrMonths:
@@ -11437,7 +11474,7 @@ def read_step0005_variety_for_step0006(
     pszExpectedVarietyName = objFileNameMatch.group(1)
     iExpectedYear = int(objFileNameMatch.group(2))
     dicVarietyNumbers = {
-        pszName: pszNumber for pszNumber, pszName in SPLIT_VARIETIES
+        pszName: pszNumber for pszNumber, pszName in SPLIT_VARIETIES + [FREE_BROILER]
     }
     pszExpectedVarietyNumber = dicVarietyNumbers[pszExpectedVarietyName]
 
@@ -11557,12 +11594,12 @@ def create_step0006_variety_files(
     setExpectedKeys = {
         (iYear, pszVarietyName)
         for iYear in setYears
-        for _, pszVarietyName in SPLIT_VARIETIES
+        for _, pszVarietyName in split_varieties_for_year(iYear)
     }
     if set(dicInputs) != setExpectedKeys:
         raise_conversion_error(
             "INVALID_STEP0005_VARIETY_PATH_COUNT",
-            "variety step0005 paths must contain all five varieties for each year. "
+            "variety step0005 paths must contain all expected varieties for each year. "
             "Expected = " + str(len(setExpectedKeys))
             + ", Actual = " + str(len(dicInputs)),
         )
@@ -11570,7 +11607,7 @@ def create_step0006_variety_files(
     arrCreatedPaths: List[str] = []
     try:
         for iYear in sorted(setYears):
-            for _, pszVarietyName in SPLIT_VARIETIES:
+            for _, pszVarietyName in split_varieties_for_year(iYear):
                 pszInputPath = dicInputs[(iYear, pszVarietyName)]
                 arrInputRows = read_step0005_variety_for_step0006(pszInputPath)
                 arrTransposedRows = transpose_tsv_rows(arrInputRows)
@@ -11613,7 +11650,7 @@ def read_step0005_variety_deduction_for_step0006(
     pszExpectedVarietyName = objFileNameMatch.group(1)
     iExpectedYear = int(objFileNameMatch.group(2))
     dicVarietyNumbers = {
-        pszName: pszNumber for pszNumber, pszName in SPLIT_VARIETIES
+        pszName: pszNumber for pszNumber, pszName in SPLIT_VARIETIES + [FREE_BROILER]
     }
     pszExpectedVarietyNumber = dicVarietyNumbers[pszExpectedVarietyName]
 
@@ -11736,7 +11773,7 @@ def create_step0006_variety_deduction_files(
     setExpectedKeys = {
         (iYear, pszVarietyName)
         for iYear in setYears
-        for _, pszVarietyName in SPLIT_VARIETIES
+        for _, pszVarietyName in split_varieties_for_year(iYear)
     }
     if set(dicInputs) != setExpectedKeys:
         raise_conversion_error(
@@ -11749,7 +11786,7 @@ def create_step0006_variety_deduction_files(
     arrCreatedPaths: List[str] = []
     try:
         for iYear in sorted(setYears):
-            for _, pszVarietyName in SPLIT_VARIETIES:
+            for _, pszVarietyName in split_varieties_for_year(iYear):
                 pszInputPath = dicInputs[(iYear, pszVarietyName)]
                 arrInputRows = read_step0005_variety_deduction_for_step0006(
                     pszInputPath
@@ -12146,7 +12183,7 @@ def read_step0006_variety_annual_for_step0007(
         arrRow[0].strip(" \u3000\t"): arrRow[1:] for arrRow in arrRows
     }
     dicVarietyNumbers = {
-        pszName: pszNumber for pszNumber, pszName in SPLIT_VARIETIES
+        pszName: pszNumber for pszNumber, pszName in SPLIT_VARIETIES + [FREE_BROILER]
     }
     pszExpectedVarietyNumber = dicVarietyNumbers[pszExpectedVarietyName]
     arrMonths: List[int] = []
@@ -12256,12 +12293,12 @@ def create_step0007_variety_annual_files(
     setExpectedKeys = {
         (iYear, pszVarietyName)
         for iYear in arrYears
-        for _, pszVarietyName in SPLIT_VARIETIES
+        for _, pszVarietyName in split_varieties_for_year(iYear)
     }
     if set(dicPaths) != setExpectedKeys:
         raise_conversion_error(
             "INVALID_STEP0006_VARIETY_PATH_COUNT",
-            "step0006 variety paths must contain all five varieties for each "
+            "step0006 variety paths must contain all expected varieties for each "
             "year. Expected = " + str(len(setExpectedKeys))
             + ", Actual = " + str(len(dicPaths)),
         )
@@ -12270,15 +12307,15 @@ def create_step0007_variety_annual_files(
     try:
         for iYear in arrYears:
             dicVarietyRows: Dict[str, Dict[str, List[str]]] = {}
-            for _, pszVarietyName in SPLIT_VARIETIES:
+            for _, pszVarietyName in split_varieties_for_year(iYear):
                 pszInputPath = dicPaths[(iYear, pszVarietyName)]
                 dicVarietyRows[pszVarietyName] = (
                     read_step0006_variety_annual_for_step0007(
                         pszInputPath, iYear, pszVarietyName
                     )
                 )
-            arrReferenceMonths = dicVarietyRows[SPLIT_VARIETIES[0][1]]["月"]
-            for _, pszVarietyName in SPLIT_VARIETIES[1:]:
+            arrReferenceMonths = dicVarietyRows[split_varieties_for_year(iYear)[0][1]]["月"]
+            for _, pszVarietyName in split_varieties_for_year(iYear)[1:]:
                 if dicVarietyRows[pszVarietyName]["月"] != arrReferenceMonths:
                     raise_conversion_error(
                         "STEP0006_VARIETY_MONTH_MISMATCH",
@@ -12292,7 +12329,7 @@ def create_step0007_variety_annual_files(
                 "\t".join(["", "年"] + [f"{iYear:04d}"] * iMonthCount),
                 "\t".join(["", "月"] + arrReferenceMonths),
             ]
-            for _, pszVarietyName in SPLIT_VARIETIES:
+            for _, pszVarietyName in split_varieties_for_year(iYear):
                 arrRows.extend(
                     create_step0007_variety_annual_rows(
                         pszVarietyName, dicVarietyRows[pszVarietyName]
@@ -12428,7 +12465,7 @@ def read_step0006_variety_deduction_annual_for_step0007(
         arrRow[0].strip(" \u3000\t"): arrRow[1:] for arrRow in arrRows
     }
     dicVarietyNumbers = {
-        pszName: pszNumber for pszNumber, pszName in SPLIT_VARIETIES
+        pszName: pszNumber for pszNumber, pszName in SPLIT_VARIETIES + [FREE_BROILER]
     }
     pszExpectedVarietyNumber = dicVarietyNumbers[pszExpectedVarietyName]
     arrMonths: List[int] = []
@@ -12542,12 +12579,12 @@ def create_step0007_variety_deduction_annual_files(
     setExpectedKeys = {
         (iYear, pszVarietyName)
         for iYear in arrYears
-        for _, pszVarietyName in SPLIT_VARIETIES
+        for _, pszVarietyName in split_varieties_for_year(iYear)
     }
     if set(dicPaths) != setExpectedKeys:
         raise_conversion_error(
             "INVALID_STEP0006_VARIETY_DEDUCTION_PATH_COUNT",
-            "variety deduction step0006 paths must contain all five varieties "
+            "variety deduction step0006 paths must contain all expected varieties "
             "for each year. Expected = " + str(len(setExpectedKeys))
             + ", Actual = " + str(len(dicPaths)),
         )
@@ -12556,15 +12593,15 @@ def create_step0007_variety_deduction_annual_files(
     try:
         for iYear in arrYears:
             dicVarietyRows: Dict[str, Dict[str, List[str]]] = {}
-            for _, pszVarietyName in SPLIT_VARIETIES:
+            for _, pszVarietyName in split_varieties_for_year(iYear):
                 pszInputPath = dicPaths[(iYear, pszVarietyName)]
                 dicVarietyRows[pszVarietyName] = (
                     read_step0006_variety_deduction_annual_for_step0007(
                         pszInputPath, iYear, pszVarietyName
                     )
                 )
-            arrReferenceMonths = dicVarietyRows[SPLIT_VARIETIES[0][1]]["月"]
-            for _, pszVarietyName in SPLIT_VARIETIES[1:]:
+            arrReferenceMonths = dicVarietyRows[split_varieties_for_year(iYear)[0][1]]["月"]
+            for _, pszVarietyName in split_varieties_for_year(iYear)[1:]:
                 if dicVarietyRows[pszVarietyName]["月"] != arrReferenceMonths:
                     raise_conversion_error(
                         "STEP0006_VARIETY_DEDUCTION_MONTH_MISMATCH",
@@ -12578,7 +12615,7 @@ def create_step0007_variety_deduction_annual_files(
                 "\t".join(["", "年"] + [f"{iYear:04d}"] * iMonthCount),
                 "\t".join(["", "月"] + arrReferenceMonths),
             ]
-            for _, pszVarietyName in SPLIT_VARIETIES:
+            for _, pszVarietyName in split_varieties_for_year(iYear):
                 arrRows.extend(
                     create_step0007_variety_deduction_annual_rows(
                         pszVarietyName, dicVarietyRows[pszVarietyName]
@@ -13196,7 +13233,7 @@ def read_step0007_variety_annual_for_step0008(
         )
 
     arrExpectedStructure: List[Tuple[str, str]] = [("", "年"), ("", "月")]
-    for _, pszVarietyName in SPLIT_VARIETIES:
+    for _, pszVarietyName in split_varieties_for_year(iExpectedYear):
         arrExpectedStructure.extend(
             (pszVarietyName if iItemIndex == 0 else "", pszItemName)
             for iItemIndex, (pszItemName, _, _) in enumerate(
@@ -13206,7 +13243,7 @@ def read_step0007_variety_annual_for_step0008(
     if len(arrRows) != len(arrExpectedStructure):
         raise_conversion_error(
             "INVALID_STEP0007_VARIETY_ROW_COUNT",
-            "variety step0007 must contain 32 rows. Path = " + pszInputPath,
+            "variety step0007 has an unexpected row count. Path = " + pszInputPath,
         )
     iColumnCount = len(arrRows[0])
     if iColumnCount < 3 or any(
@@ -13248,7 +13285,7 @@ def read_step0007_variety_annual_for_step0008(
                 + pszInputPath,
             )
         arrMonths.append(iMonth)
-        for iVarietyIndex, (_, pszVarietyName) in enumerate(SPLIT_VARIETIES):
+        for iVarietyIndex, (_, pszVarietyName) in enumerate(split_varieties_for_year(iExpectedYear)):
             iVarietyStart = 2 + iVarietyIndex * len(STEP0004_VARIETY_ITEMS)
             for iItemOffset, (pszItemName, _, bAllowBlank) in enumerate(
                 STEP0004_VARIETY_ITEMS
@@ -13297,7 +13334,7 @@ def create_step0008_variety_annual_files(
             pszOutputPath = create_step0008_output_path(pszStep0007Path)
             arrOutputRows = [list(arrInputRows[0]), list(arrInputRows[1])]
             for iVarietyIndex, (pszVarietyNumber, pszVarietyName) in enumerate(
-                SPLIT_VARIETIES
+                split_varieties_for_year(iYear)
             ):
                 iVarietyStart = 2 + iVarietyIndex * len(STEP0004_VARIETY_ITEMS)
                 arrVarietyRows = [
@@ -13368,7 +13405,7 @@ def read_step0008_variety_annual_for_step0009(
 
     arrExpectedItems = STEP0008_VARIETY_ITEM_NAMES
     arrExpectedStructure: List[Tuple[str, str]] = [("", "年"), ("", "月")]
-    for _, pszVarietyName in SPLIT_VARIETIES:
+    for _, pszVarietyName in split_varieties_for_year(iExpectedYear):
         arrExpectedStructure.extend(
             (pszVarietyName if iItemIndex == 0 else "", pszItemName)
             for iItemIndex, pszItemName in enumerate(arrExpectedItems)
@@ -13376,7 +13413,7 @@ def read_step0008_variety_annual_for_step0009(
     if len(arrRows) != len(arrExpectedStructure):
         raise_conversion_error(
             "INVALID_STEP0008_VARIETY_ROW_COUNT",
-            "variety step0008 must contain 32 rows. Path = " + pszInputPath,
+            "variety step0008 has an unexpected row count. Path = " + pszInputPath,
         )
     iColumnCount = len(arrRows[0])
     if iColumnCount < 3 or any(
@@ -13418,7 +13455,7 @@ def read_step0008_variety_annual_for_step0009(
                 + pszInputPath,
             )
         arrMonths.append(iMonth)
-        for iVarietyIndex, (_, pszVarietyName) in enumerate(SPLIT_VARIETIES):
+        for iVarietyIndex, (_, pszVarietyName) in enumerate(split_varieties_for_year(iExpectedYear)):
             iVarietyStart = 2 + iVarietyIndex * len(arrExpectedItems)
             for iItemOffset, pszItemName in enumerate(arrExpectedItems):
                 iRowIndex = iVarietyStart + iItemOffset
@@ -13477,7 +13514,7 @@ def read_step0007_variety_deduction_annual_for_step0008(
         )
 
     arrExpectedStructure: List[Tuple[str, str]] = [("", "年"), ("", "月")]
-    for _, pszVarietyName in SPLIT_VARIETIES:
+    for _, pszVarietyName in split_varieties_for_year(iExpectedYear):
         arrExpectedStructure.extend(
             (pszVarietyName if iItemIndex == 0 else "", pszItemName)
             for iItemIndex, (pszItemName, _, _) in enumerate(
@@ -13487,7 +13524,7 @@ def read_step0007_variety_deduction_annual_for_step0008(
     if len(arrRows) != len(arrExpectedStructure):
         raise_conversion_error(
             "INVALID_STEP0007_VARIETY_DEDUCTION_ROW_COUNT",
-            "variety deduction step0007 must contain 32 rows. Path = "
+            "variety deduction step0007 has an unexpected row count. Path = "
             + pszInputPath,
         )
     iColumnCount = len(arrRows[0])
@@ -13531,7 +13568,7 @@ def read_step0007_variety_deduction_annual_for_step0008(
                 "ascending. Path = " + pszInputPath,
             )
         arrMonths.append(iMonth)
-        for iVarietyIndex, (_, pszVarietyName) in enumerate(SPLIT_VARIETIES):
+        for iVarietyIndex, (_, pszVarietyName) in enumerate(split_varieties_for_year(iExpectedYear)):
             iVarietyStart = (
                 2 + iVarietyIndex * len(STEP0004_VARIETY_DEDUCTION_ITEMS)
             )
@@ -13584,7 +13621,7 @@ def create_step0008_variety_deduction_annual_files(
             pszOutputPath = create_step0008_output_path(pszStep0007Path)
             arrOutputRows = [list(arrInputRows[0]), list(arrInputRows[1])]
             for iVarietyIndex, (pszVarietyNumber, pszVarietyName) in enumerate(
-                SPLIT_VARIETIES
+                split_varieties_for_year(iYear)
             ):
                 iVarietyStart = (
                     2 + iVarietyIndex * len(STEP0004_VARIETY_DEDUCTION_ITEMS)
@@ -13901,7 +13938,7 @@ def create_step0009_rows(arrInputRows: List[List[str]]) -> List[List[str]]:
 def create_step0009_variety_annual_rows(
     arrInputRows: List[List[str]],
 ) -> List[List[str]]:
-    """品種別step0008に5区分合計行を加えてstep0009行を作成します。"""
+    """品種別step0008に品種合計行を加えてstep0009行を作成します。"""
     iItemsPerVariety = len(STEP0008_VARIETY_ITEM_NAMES)
     arrItemNames = STEP0008_VARIETY_ITEM_NAMES
     arrOutputRows: List[List[str]] = [
@@ -13925,7 +13962,7 @@ def create_step0009_variety_annual_rows(
                             2 + iVarietyIndex * iItemsPerVariety + iItemIndex
                         ][iColumnIndex].strip(" \u3000\t")
                     )
-                    for iVarietyIndex in range(len(SPLIT_VARIETIES))
+                    for iVarietyIndex in range((len(arrInputRows) - 2) // iItemsPerVariety)
                 ),
                 Decimal("0"),
             )
@@ -13939,7 +13976,7 @@ def create_step0009_variety_annual_rows(
         )
         objAgeWeightedTotal = Decimal("0")
         objAgeWeightTotal = Decimal("0")
-        for iVarietyIndex in range(len(SPLIT_VARIETIES)):
+        for iVarietyIndex in range((len(arrInputRows) - 2) // iItemsPerVariety):
             iVarietyStart = 2 + iVarietyIndex * iItemsPerVariety
             pszAge = arrInputRows[iVarietyStart + 4][iColumnIndex].strip(
                 " \u3000\t"
@@ -14294,7 +14331,7 @@ def read_step0008_variety_deduction_for_step0009(
 
     arrItemNames: List[str] = STEP0008_VARIETY_DEDUCTION_ITEM_NAMES
     arrExpectedStructure: List[Tuple[str, str]] = [("", "年"), ("", "月")]
-    for _, pszVarietyName in SPLIT_VARIETIES:
+    for _, pszVarietyName in split_varieties_for_year(iExpectedYear):
         for iItemIndex, pszItemName in enumerate(arrItemNames):
             arrExpectedStructure.append(
                 (pszVarietyName if iItemIndex == 0 else "", pszItemName)
@@ -14302,7 +14339,7 @@ def read_step0008_variety_deduction_for_step0009(
     if len(arrRows) != len(arrExpectedStructure):
         raise_conversion_error(
             "INVALID_STEP0008_VARIETY_DEDUCTION_ROW_COUNT",
-            "variety deduction step0008 must contain 32 rows. Path = "
+            "variety deduction step0008 has an unexpected row count. Path = "
             + pszInputPath,
         )
     iColumnCount: int = len(arrRows[0])
@@ -14370,7 +14407,7 @@ def read_step0008_variety_deduction_for_step0009(
 def create_step0009_variety_deduction_annual_rows(
     arrInputRows: List[List[str]],
 ) -> List[List[str]]:
-    """控除廃棄版step0008に5区分合計行を加えてstep0009を作成します。"""
+    """控除廃棄版step0008に品種合計行を加えてstep0009を作成します。"""
     iItemsPerVariety: int = len(STEP0008_VARIETY_DEDUCTION_ITEM_NAMES)
     arrItemNames: List[str] = STEP0008_VARIETY_DEDUCTION_ITEM_NAMES
     arrOutputRows: List[List[str]] = [
@@ -14394,7 +14431,7 @@ def create_step0009_variety_deduction_annual_rows(
                             2 + iVarietyIndex * iItemsPerVariety + iItemIndex
                         ][iColumnIndex].strip(" \u3000\t")
                     )
-                    for iVarietyIndex in range(len(SPLIT_VARIETIES))
+                    for iVarietyIndex in range((len(arrInputRows) - 2) // iItemsPerVariety)
                 ),
                 Decimal("0"),
             )
@@ -14408,7 +14445,7 @@ def create_step0009_variety_deduction_annual_rows(
         )
         objAgeWeightedTotal: Decimal = Decimal("0")
         objAgeWeightTotal: Decimal = Decimal("0")
-        for iVarietyIndex in range(len(SPLIT_VARIETIES)):
+        for iVarietyIndex in range((len(arrInputRows) - 2) // iItemsPerVariety):
             iVarietyStart: int = 2 + iVarietyIndex * iItemsPerVariety
             pszAge: str = arrInputRows[iVarietyStart + 4][iColumnIndex].strip(
                 " \u3000\t"
@@ -14502,7 +14539,7 @@ def read_step0009_variety_for_excel(
         )
     arrItemNames: List[str] = STEP0008_VARIETY_ITEM_NAMES
     arrExpectedStructure: List[Tuple[str, str]] = [("", "年"), ("", "月")]
-    for pszVarietyName in [pszName for _, pszName in SPLIT_VARIETIES] + ["合計"]:
+    for pszVarietyName in [pszName for _, pszName in split_varieties_for_year(iExpectedYear)] + ["合計"]:
         for iItemIndex, pszItemName in enumerate(arrItemNames):
             arrExpectedStructure.append(
                 (pszVarietyName if iItemIndex == 0 else "", pszItemName)
@@ -14510,7 +14547,7 @@ def read_step0009_variety_for_excel(
     if len(arrRows) != len(arrExpectedStructure):
         raise_conversion_error(
             "INVALID_STEP0009_VARIETY_ROW_COUNT",
-            "variety step0009 must contain 38 rows. Path = " + pszInputPath,
+            "variety step0009 has an unexpected row count. Path = " + pszInputPath,
         )
     iColumnCount: int = len(arrRows[0])
     if iColumnCount < 3 or any(len(arrRow) != iColumnCount for arrRow in arrRows):
@@ -14737,7 +14774,7 @@ def read_step0009_variety_deduction_for_excel(
         )
     arrItemNames: List[str] = STEP0008_VARIETY_DEDUCTION_ITEM_NAMES
     arrExpectedStructure: List[Tuple[str, str]] = [("", "年"), ("", "月")]
-    for pszVarietyName in [pszName for _, pszName in SPLIT_VARIETIES] + ["合計"]:
+    for pszVarietyName in [pszName for _, pszName in split_varieties_for_year(iExpectedYear)] + ["合計"]:
         for iItemIndex, pszItemName in enumerate(arrItemNames):
             arrExpectedStructure.append(
                 (pszVarietyName if iItemIndex == 0 else "", pszItemName)
@@ -14745,7 +14782,7 @@ def read_step0009_variety_deduction_for_excel(
     if len(arrRows) != len(arrExpectedStructure):
         raise_conversion_error(
             "INVALID_STEP0009_VARIETY_DEDUCTION_ROW_COUNT",
-            "variety deduction step0009 must contain 38 rows. Path = "
+            "variety deduction step0009 has an unexpected row count. Path = "
             + pszInputPath,
         )
     iColumnCount: int = len(arrRows[0])
@@ -15097,7 +15134,7 @@ def create_step0010_variety_rows(
     arrOutputRows: List[List[str]] = [list(arrRow) for arrRow in arrInputRows]
     arrOutputRows[0].append("")
     arrOutputRows[1].append("合計")
-    for iVarietyIndex in range(len(SPLIT_VARIETIES) + 1):
+    for iVarietyIndex in range((len(arrInputRows) - 2) // iItemsPerVariety):
         iVarietyStart: int = 2 + iVarietyIndex * iItemsPerVariety
         arrTotals: List[Decimal] = [
             sum(
@@ -15233,7 +15270,7 @@ def read_step0010_variety_for_excel(
         )
     arrItemNames: List[str] = STEP0008_VARIETY_ITEM_NAMES
     arrExpectedStructure: List[Tuple[str, str]] = [("", "年"), ("", "月")]
-    for pszVarietyName in [pszName for _, pszName in SPLIT_VARIETIES] + ["合計"]:
+    for pszVarietyName in [pszName for _, pszName in split_varieties_for_year(iExpectedYear)] + ["合計"]:
         for iItemIndex, pszItemName in enumerate(arrItemNames):
             arrExpectedStructure.append(
                 (pszVarietyName if iItemIndex == 0 else "", pszItemName)
@@ -15241,7 +15278,7 @@ def read_step0010_variety_for_excel(
     if len(arrRows) != len(arrExpectedStructure):
         raise_conversion_error(
             "INVALID_STEP0010_VARIETY_ROW_COUNT",
-            "variety step0010 must contain 38 rows. Path = " + pszInputPath,
+            "variety step0010 has an unexpected row count. Path = " + pszInputPath,
         )
     if any(len(arrRow) != 15 for arrRow in arrRows):
         raise_conversion_error(
@@ -15586,7 +15623,7 @@ def create_step0010_variety_deduction_rows(
     arrOutputRows: List[List[str]] = [list(arrRow) for arrRow in arrInputRows]
     arrOutputRows[0].append("")
     arrOutputRows[1].append("合計")
-    for iVarietyIndex in range(len(SPLIT_VARIETIES) + 1):
+    for iVarietyIndex in range((len(arrInputRows) - 2) // iItemsPerVariety):
         iVarietyStart: int = 2 + iVarietyIndex * iItemsPerVariety
         arrTotals: List[Decimal] = [
             sum(
@@ -15731,7 +15768,7 @@ def read_step0010_variety_deduction_for_excel(
         )
     arrItemNames: List[str] = STEP0008_VARIETY_DEDUCTION_ITEM_NAMES
     arrExpectedStructure: List[Tuple[str, str]] = [("", "年"), ("", "月")]
-    for pszVarietyName in [pszName for _, pszName in SPLIT_VARIETIES] + ["合計"]:
+    for pszVarietyName in [pszName for _, pszName in split_varieties_for_year(iExpectedYear)] + ["合計"]:
         for iItemIndex, pszItemName in enumerate(arrItemNames):
             arrExpectedStructure.append(
                 (pszVarietyName if iItemIndex == 0 else "", pszItemName)
@@ -15739,7 +15776,7 @@ def read_step0010_variety_deduction_for_excel(
     if len(arrRows) != len(arrExpectedStructure):
         raise_conversion_error(
             "INVALID_STEP0010_VARIETY_DEDUCTION_ROW_COUNT",
-            "variety deduction step0010 must contain 38 rows. Path = "
+            "variety deduction step0010 has an unexpected row count. Path = "
             + pszInputPath,
         )
     if any(len(arrRow) != 15 for arrRow in arrRows):
@@ -15860,7 +15897,7 @@ def read_step0013_variety_for_excel(pszInputPath: str) -> List[List[str]]:
     except (OSError, UnicodeError) as objException:
         raise_conversion_error("STEP0013_VARIETY_EXCEL_READ_FAILED", str(objException))
     arrStructure = [("", "年"), ("", "月")]
-    for pszName in [name for _, name in SPLIT_VARIETIES] + ["合計"]:
+    for pszName in [name for _, name in split_varieties_for_year(iYear)] + ["合計"]:
         arrStructure.extend((pszName if i == 0 else "", item)
                             for i, item in enumerate(STEP0008_VARIETY_ITEM_NAMES))
     arrStructure.append(("", "稼動日数"))
@@ -16120,7 +16157,7 @@ def read_step0013_variety_deduction_for_excel(pszInputPath: str) -> List[List[st
     except (OSError, UnicodeError) as objException:
         raise_conversion_error("STEP0013_VARIETY_DEDUCTION_EXCEL_READ_FAILED", str(objException))
     arrStructure = [("", "年"), ("", "月")]
-    for pszName in [name for _, name in SPLIT_VARIETIES] + ["合計"]:
+    for pszName in [name for _, name in split_varieties_for_year(iYear)] + ["合計"]:
         arrStructure.extend((pszName if i == 0 else "", item)
                             for i, item in enumerate(STEP0008_VARIETY_DEDUCTION_ITEM_NAMES))
     arrStructure.append(("", "稼動日数"))
@@ -17945,18 +17982,18 @@ def create_step0012_variety_files(arrStep0011Paths: List[str]) -> List[str]:
             objData = objFile.read()
         arrRows = [line.split("\t") for line in objData.decode("utf-8-sig").splitlines()]
         arrStructure = [("", "年"), ("", "月")]
-        for pszName in [name for _, name in SPLIT_VARIETIES] + ["合計"]:
+        for pszName in [name for _, name in split_varieties_for_year(iYear)] + ["合計"]:
             arrStructure.extend(
                 (pszName if i == 0 else "", item)
                 for i, item in enumerate(STEP0008_VARIETY_ITEM_NAMES)
             )
         arrStructure.append(("", "稼動日数"))
-        if (len(arrRows) != 39 or any(len(row) != 15 for row in arrRows)
+        if (len(arrRows) != len(arrStructure) or any(len(row) != 15 for row in arrRows)
                 or [tuple(row[:2]) for row in arrRows] != arrStructure
                 or arrRows[0] != ["", "年"] + [str(iYear)] * 12 + [""]
                 or arrRows[1] != ["", "月"] + [str(m) for m in range(1, 13)] + ["合計"]):
             raise ValueError("品種別年間表の行数・列数・年月見出し・項目構成が不正です。Path = " + pszPath)
-        for value in arrRows[38][2:14]:
+        for value in arrRows[-1][2:14]:
             if value != "" and re.fullmatch(r"[0-9]+", value) is None:
                 raise ValueError("稼動日数は空欄または非負の整数である必要があります。Path = " + pszPath)
         return objData, arrRows
@@ -17973,10 +18010,10 @@ def create_step0012_variety_files(arrStep0011Paths: List[str]) -> List[str]:
             pszNewline = "\r\n" if b"\r\n" in objCurrent else ("\r" if b"\r" in objCurrent else "\n")
             objNewline = pszNewline.encode("ascii")
             arrLines = objCurrent.splitlines(keepends=True)
-            objBody = arrLines[38].rstrip(b"\r\n")
+            objBody = arrLines[-1].rstrip(b"\r\n")
             arrFields = objBody.split(b"\t")
-            arrFields[14] = str(sum(int(v) for v in arrCurrentRows[38][2:14] if v)).encode("ascii")
-            arrLines[38] = b"\t".join(arrFields) + arrLines[38][len(objBody):]
+            arrFields[14] = str(sum(int(v) for v in arrCurrentRows[-1][2:14] if v)).encode("ascii")
+            arrLines[-1] = b"\t".join(arrFields) + arrLines[-1][len(objBody):]
             objOutput = b"".join(arrLines)
             if iYear != 2022:
                 pszPreviousPath = dicInputs.get(
@@ -17984,7 +18021,7 @@ def create_step0012_variety_files(arrStep0011Paths: List[str]) -> List[str]:
                     os.path.join(pszDirectory, f"{pszPrefix}_step0011_品種別_{iYear - 1:04d}_年間.tsv"),
                 )
                 _, arrPreviousRows = read_annual(pszPreviousPath, iYear - 1)
-                arrTotals = [list(row) for row in arrPreviousRows[32:39]]
+                arrTotals = [list(row) for row in arrPreviousRows[-7:]]
                 arrTotals[0][0] = "前年実績"
                 arrTotals[1][0] = f"{iYear - 1}年"
                 arrTotals[6][14] = str(sum(int(v) for v in arrTotals[6][2:14] if v))
@@ -18054,18 +18091,18 @@ def create_step0012_variety_deduction_files(arrStep0011Paths: List[str]) -> List
             objData = objFile.read()
         arrRows = [line.split("\t") for line in objData.decode("utf-8-sig").splitlines()]
         arrStructure = [("", "年"), ("", "月")]
-        for pszName in [name for _, name in SPLIT_VARIETIES] + ["合計"]:
+        for pszName in [name for _, name in split_varieties_for_year(iYear)] + ["合計"]:
             arrStructure.extend(
                 (pszName if i == 0 else "", item)
                 for i, item in enumerate(STEP0008_VARIETY_DEDUCTION_ITEM_NAMES)
             )
         arrStructure.append(("", "稼動日数"))
-        if (len(arrRows) != 39 or any(len(row) != 15 for row in arrRows)
+        if (len(arrRows) != len(arrStructure) or any(len(row) != 15 for row in arrRows)
                 or [tuple(row[:2]) for row in arrRows] != arrStructure
                 or arrRows[0] != ["", "年"] + [str(iYear)] * 12 + [""]
                 or arrRows[1] != ["", "月"] + [str(m) for m in range(1, 13)] + ["合計"]):
             raise ValueError("控除廃棄版品種別年間表の行数・列数・年月見出し・項目構成が不正です。Path = " + pszPath)
-        for value in arrRows[38][2:14]:
+        for value in arrRows[-1][2:14]:
             if value != "" and re.fullmatch(r"[0-9]+", value) is None:
                 raise ValueError("稼動日数は空欄または非負の整数である必要があります。Path = " + pszPath)
         return objData, arrRows
@@ -18082,10 +18119,10 @@ def create_step0012_variety_deduction_files(arrStep0011Paths: List[str]) -> List
             pszNewline = "\r\n" if b"\r\n" in objCurrent else ("\r" if b"\r" in objCurrent else "\n")
             objNewline = pszNewline.encode("ascii")
             arrLines = objCurrent.splitlines(keepends=True)
-            objBody = arrLines[38].rstrip(b"\r\n")
+            objBody = arrLines[-1].rstrip(b"\r\n")
             arrFields = objBody.split(b"\t")
-            arrFields[14] = str(sum(int(v) for v in arrCurrentRows[38][2:14] if v)).encode("ascii")
-            arrLines[38] = b"\t".join(arrFields) + arrLines[38][len(objBody):]
+            arrFields[14] = str(sum(int(v) for v in arrCurrentRows[-1][2:14] if v)).encode("ascii")
+            arrLines[-1] = b"\t".join(arrFields) + arrLines[-1][len(objBody):]
             objOutput = b"".join(arrLines)
             if iYear != 2022:
                 pszPreviousPath = dicInputs.get(
@@ -18093,7 +18130,7 @@ def create_step0012_variety_deduction_files(arrStep0011Paths: List[str]) -> List
                     os.path.join(pszDirectory, f"{pszPrefix}_step0011_品種別_控除廃棄_{iYear - 1:04d}_年間.tsv"),
                 )
                 _, arrPreviousRows = read_annual(pszPreviousPath, iYear - 1)
-                arrTotals = [list(row) for row in arrPreviousRows[32:39]]
+                arrTotals = [list(row) for row in arrPreviousRows[-7:]]
                 arrTotals[0][0] = "前年実績"
                 arrTotals[1][0] = f"{iYear - 1}年"
                 arrTotals[6][14] = str(sum(int(v) for v in arrTotals[6][2:14] if v))
@@ -18438,16 +18475,19 @@ def create_step0013_variety_files(arrStep0012Paths: List[str]) -> List[str]:
             if iYear != 2022:
                 arrLines = objInput.splitlines(keepends=True)
                 arrRows = [line.split("\t") for line in objInput.decode("utf-8-sig").splitlines()]
-                if (len(arrRows) != 48
-                        or any(len(row) != 15 for i, row in enumerate(arrRows) if i not in (39, 40))):
-                    raise ValueError("step0012は48行で、空行以外は15列である必要があります。")
-                if any(value for i in (39, 40) for value in arrRows[i]):
-                    raise ValueError("40・41行目は空行である必要があります。")
+                iCurrentRows = 3 + (
+                    len(split_varieties_for_year(iYear)) + 1
+                ) * len(STEP0008_VARIETY_ITEM_NAMES)
+                if (len(arrRows) != iCurrentRows + 9
+                        or any(len(row) != 15 for i, row in enumerate(arrRows) if i not in (iCurrentRows, iCurrentRows + 1))):
+                    raise ValueError("step0012の行数が不正か、空行以外に15列でない行があります。")
+                if any(value for i in (iCurrentRows, iCurrentRows + 1) for value in arrRows[i]):
+                    raise ValueError("当年表と前年実績の間は空行2行である必要があります。")
                 if (arrRows[0] != ["", "年"] + [str(iYear)] * 12 + [""]
                         or arrRows[1] != ["", "月"] + [str(m) for m in range(1, 13)] + ["合計"]):
                     raise ValueError("step0012の年月見出しが不正です。")
                 arrStructure = [("", "年"), ("", "月")]
-                for pszName in [name for _, name in SPLIT_VARIETIES] + ["合計"]:
+                for pszName in [name for _, name in split_varieties_for_year(iYear)] + ["合計"]:
                     arrStructure.extend(
                         (pszName if i == 0 else "", item)
                         for i, item in enumerate(STEP0008_VARIETY_ITEM_NAMES)
@@ -18458,17 +18498,17 @@ def create_step0013_variety_files(arrStep0012Paths: List[str]) -> List[str]:
                     ("", "正味重量"), ("", "平均体重"), ("", "飼育日数平均"),
                     ("", "育成率"), ("", "稼動日数"),
                 ]
-                if ([tuple(row[:2]) for row in arrRows[:39]] != arrStructure
-                        or [tuple(row[:2]) for row in arrRows[41:48]] != arrPreviousStructure):
+                if ([tuple(row[:2]) for row in arrRows[:iCurrentRows]] != arrStructure
+                        or [tuple(row[:2]) for row in arrRows[iCurrentRows + 2:]] != arrPreviousStructure):
                     raise ValueError("品種・当年合計・前年実績の項目構成が不正です。")
-                for iRow in (38, 47):
+                for iRow in (iCurrentRows - 1, iCurrentRows + 8):
                     if any(v != "" and re.fullmatch(r"[0-9]+", v) is None
                            for v in arrRows[iRow][2:14]):
                         raise ValueError("稼動日数は空欄または非負の整数である必要があります。")
                 arrRatios: List[str] = []
                 for iColumn in range(2, 15):
                     try:
-                        arrValues = [Decimal(arrRows[iRow][iColumn] or "0") for iRow in (33, 38, 42, 47)]
+                        arrValues = [Decimal(arrRows[iRow][iColumn] or "0") for iRow in (iCurrentRows - 6, iCurrentRows - 1, iCurrentRows + 3, iCurrentRows + 8)]
                         if any(not value.is_finite() for value in arrValues):
                             raise ValueError("non-finite value")
                         objCurrent, objCurrentDays, objPrevious, objPreviousDays = arrValues
@@ -18481,8 +18521,8 @@ def create_step0013_variety_files(arrStep0012Paths: List[str]) -> List[str]:
                     except (ArithmeticError, ValueError):
                         arrRatios.append("")
                 objNewline = b"\r\n" if b"\r\n" in objInput else (b"\r" if b"\r" in objInput else b"\n")
-                arrLines[39] = "\t".join(["出荷羽数", "前年比"] + arrRatios).encode("utf-8") + objNewline
-                arrLines[40] = "\t".join(["", "(一日平均)"] + [""] * 13).encode("utf-8") + objNewline
+                arrLines[iCurrentRows] = "\t".join(["出荷羽数", "前年比"] + arrRatios).encode("utf-8") + objNewline
+                arrLines[iCurrentRows + 1] = "\t".join(["", "(一日平均)"] + [""] * 13).encode("utf-8") + objNewline
                 objOutput = b"".join(arrLines)
             with open(pszOutputPath, "xb") as objFile:
                 bReserved = True
@@ -18524,16 +18564,19 @@ def create_step0013_variety_deduction_files(arrStep0012Paths: List[str]) -> List
             if iYear != 2022:
                 arrLines = objInput.splitlines(keepends=True)
                 arrRows = [line.split("\t") for line in objInput.decode("utf-8-sig").splitlines()]
-                if (len(arrRows) != 48
-                        or any(len(row) != 15 for i, row in enumerate(arrRows) if i not in (39, 40))):
-                    raise ValueError("step0012は48行で、空行以外は15列である必要があります。")
-                if any(value for i in (39, 40) for value in arrRows[i]):
-                    raise ValueError("40・41行目は空行である必要があります。")
+                iCurrentRows = 3 + (
+                    len(split_varieties_for_year(iYear)) + 1
+                ) * len(STEP0008_VARIETY_DEDUCTION_ITEM_NAMES)
+                if (len(arrRows) != iCurrentRows + 9
+                        or any(len(row) != 15 for i, row in enumerate(arrRows) if i not in (iCurrentRows, iCurrentRows + 1))):
+                    raise ValueError("step0012の行数が不正か、空行以外に15列でない行があります。")
+                if any(value for i in (iCurrentRows, iCurrentRows + 1) for value in arrRows[i]):
+                    raise ValueError("当年表と前年実績の間は空行2行である必要があります。")
                 if (arrRows[0] != ["", "年"] + [str(iYear)] * 12 + [""]
                         or arrRows[1] != ["", "月"] + [str(m) for m in range(1, 13)] + ["合計"]):
                     raise ValueError("step0012の年月見出しが不正です。")
                 arrStructure = [("", "年"), ("", "月")]
-                for pszName in [name for _, name in SPLIT_VARIETIES] + ["合計"]:
+                for pszName in [name for _, name in split_varieties_for_year(iYear)] + ["合計"]:
                     arrStructure.extend(
                         (pszName if i == 0 else "", item)
                         for i, item in enumerate(STEP0008_VARIETY_DEDUCTION_ITEM_NAMES)
@@ -18544,17 +18587,17 @@ def create_step0013_variety_deduction_files(arrStep0012Paths: List[str]) -> List
                     ("", "処理重量"), ("", "控除後平均体重"), ("", "飼育日数平均"),
                     ("", "育成率"), ("", "稼動日数"),
                 ]
-                if ([tuple(row[:2]) for row in arrRows[:39]] != arrStructure
-                        or [tuple(row[:2]) for row in arrRows[41:48]] != arrPreviousStructure):
+                if ([tuple(row[:2]) for row in arrRows[:iCurrentRows]] != arrStructure
+                        or [tuple(row[:2]) for row in arrRows[iCurrentRows + 2:]] != arrPreviousStructure):
                     raise ValueError("品種・当年合計・前年実績の項目構成が不正です。")
-                for iRow in (38, 47):
+                for iRow in (iCurrentRows - 1, iCurrentRows + 8):
                     if any(v != "" and re.fullmatch(r"[0-9]+", v) is None
                            for v in arrRows[iRow][2:14]):
                         raise ValueError("稼動日数は空欄または非負の整数である必要があります。")
                 arrRatios: List[str] = []
                 for iColumn in range(2, 15):
                     try:
-                        arrValues = [Decimal(arrRows[iRow][iColumn] or "0") for iRow in (33, 38, 42, 47)]
+                        arrValues = [Decimal(arrRows[iRow][iColumn] or "0") for iRow in (iCurrentRows - 6, iCurrentRows - 1, iCurrentRows + 3, iCurrentRows + 8)]
                         if any(not value.is_finite() for value in arrValues):
                             raise ValueError("non-finite value")
                         objCurrent, objCurrentDays, objPrevious, objPreviousDays = arrValues
@@ -18567,8 +18610,8 @@ def create_step0013_variety_deduction_files(arrStep0012Paths: List[str]) -> List
                     except (ArithmeticError, ValueError):
                         arrRatios.append("")
                 objNewline = b"\r\n" if b"\r\n" in objInput else (b"\r" if b"\r" in objInput else b"\n")
-                arrLines[39] = "\t".join(["処理羽数", "前年比"] + arrRatios).encode("utf-8") + objNewline
-                arrLines[40] = "\t".join(["", "(一日平均)"] + [""] * 13).encode("utf-8") + objNewline
+                arrLines[iCurrentRows] = "\t".join(["処理羽数", "前年比"] + arrRatios).encode("utf-8") + objNewline
+                arrLines[iCurrentRows + 1] = "\t".join(["", "(一日平均)"] + [""] * 13).encode("utf-8") + objNewline
                 objOutput = b"".join(arrLines)
             with open(pszOutputPath, "xb") as objFile:
                 bReserved = True
@@ -18660,7 +18703,107 @@ def create_step0013_group_files(arrStep0012Paths: List[str]) -> List[str]:
     return arrCreatedPaths
 
 
-def convert_excel_to_tsv(pszOutputTsvPath: str, pszInputExcelPath: str) -> Tuple[int, int]:
+def choose_free_broiler_start(
+    objFormulaWorksheet: Any,
+    objValueWorksheet: Any,
+    iLastRow: int,
+    iChoice: Optional[int],
+    bShowDialog: bool,
+) -> Optional[Tuple[int, int]]:
+    """入力のNo.7を検証し、最初の登場年月から適用開始年月を決めます。"""
+    def cell_text(iRow: int, iColumn: int) -> str:
+        return format_cell_value(
+            objFormulaWorksheet.cell(iRow, iColumn),
+            objValueWorksheet.cell(iRow, iColumn).value,
+        ).strip()
+
+    objFirstMonth: Optional[Tuple[int, int]] = None
+    for iRow in range(2, iLastRow + 1):
+        if cell_text(iRow, 16) != FREE_BROILER[0]:
+            continue
+        pszProducer = cell_text(iRow, 8)
+        objMonth = parse_year_month(cell_text(iRow, 1), cell_text(iRow, 2), iRow)
+        iYear, iMonth = objMonth
+        iProcessYear, iProcessMonth, _ = parse_process_month(cell_text(iRow, 15), iRow)
+        pszLocation = (
+            f"「{TARGET_SHEET_NAME}」{iRow}行目、{iYear}年{iMonth:02d}月、"
+            f"生産者名（H列）={pszProducer!r}、品種№（P列）=7"
+        )
+        if objMonth != (iProcessYear, iProcessMonth):
+            raise_conversion_error("YEAR_MONTH_MISMATCH", pszLocation + "。処理日の年月が一致しません。")
+        if objMonth < (2026, 1):
+            raise_conversion_error(
+                "FREE_BROILER_BEFORE_2026", pszLocation + "。2025年12月以前は品種No.7を使用できません。"
+            )
+        if pszProducer != FREE_BROILER_PRODUCER:
+            raise_conversion_error(
+                "FREE_BROILER_INVALID_PRODUCER", pszLocation + "。品種No.7を使用できる生産者はカワフジのみです。"
+            )
+        if cell_text(iRow, 17) != FREE_BROILER[1]:
+            raise_conversion_error(
+                "FREE_BROILER_INVALID_NAME", pszLocation + f"。品種名（Q列）は「{FREE_BROILER[1]}」にしてください。"
+            )
+        if objFirstMonth is None or objMonth < objFirstMonth:
+            objFirstMonth = objMonth
+
+    if objFirstMonth is None:
+        return None
+
+    iYear, iMonth = objFirstMonth
+    if iChoice is None:
+        pszPrompt = (
+            f"品種No.7「{FREE_BROILER[1]}」の初登場は{iYear}年{iMonth}月です。\n"
+            "カワフジに適用する開始時期を選んでください。\n\n"
+            f"1　初登場月（{iYear}年{iMonth}月）\n"
+            f"2　初登場した年の1月（{iYear}年1月）\n"
+            f"3　初登場した翌年の1月（{iYear + 1}年1月）"
+        )
+        if bShowDialog:
+            import tkinter as tk
+            from tkinter import simpledialog
+
+            objRoot = tk.Tk()
+            objRoot.withdraw()
+            try:
+                objRoot.attributes("-topmost", True)
+                iChoice = simpledialog.askinteger(
+                    "品種No.7の適用開始時期", pszPrompt,
+                    minvalue=1, maxvalue=3, parent=objRoot,
+                )
+            finally:
+                objRoot.destroy()
+        elif sys.stdin.isatty():
+            try:
+                pszChoice = input(pszPrompt + "\n番号を入力してください（空欄でキャンセル）: ").strip()
+            except (EOFError, KeyboardInterrupt):
+                pszChoice = ""
+            if pszChoice:
+                if pszChoice not in {"1", "2", "3"}:
+                    raise_conversion_error("FREE_BROILER_INVALID_CHOICE", "1～3を指定してください。")
+                iChoice = int(pszChoice)
+        else:
+            raise_conversion_error(
+                "FREE_BROILER_CHOICE_REQUIRED", "--variety-start に 1、2、3 のいずれかを指定してください。"
+            )
+    if iChoice is None:
+        raise_conversion_error(
+            "FREE_BROILER_CANCELLED", "品種No.7の適用開始時期の選択がキャンセルされました。"
+        )
+    if iChoice == 1:
+        return objFirstMonth
+    if iChoice == 2:
+        return iYear, 1
+    return iYear + 1, 1
+
+
+def convert_excel_to_tsv(
+    pszOutputTsvPath: str,
+    pszInputExcelPath: str,
+    iVarietyChoice: Optional[int] = None,
+    bVarietyDialog: bool = False,
+) -> Tuple[int, int]:
+    global FREE_BROILER_START
+    FREE_BROILER_START = None
     try:
         objFormulaWorkbook = load_workbook(
             pszInputExcelPath, data_only=False, read_only=False
@@ -18695,6 +18838,9 @@ def convert_excel_to_tsv(pszOutputTsvPath: str, pszInputExcelPath: str) -> Tuple
                 "no data was found in worksheet. Sheet = " + TARGET_SHEET_NAME,
             )
         iLastRow, iLastColumn = objBounds
+        FREE_BROILER_START = choose_free_broiler_start(
+            objFormulaWorksheet, objValueWorksheet, iLastRow, iVarietyChoice, bVarietyDialog,
+        )
 
         reserve_output_path(pszOutputTsvPath)
         bOutputReserved = True
@@ -18915,8 +19061,10 @@ def read_step0018_actuals(
     pszPath = arrMatching[0]
     arrRows = read_step0013_variety_for_excel(pszPath)
     dicActual = {item: [[None] * 13 for _ in range(6)] for item in STEP0018_ITEM_NAMES}
-    for iBreed in range(6):
-        iStart = 2 + iBreed * len(STEP0008_VARIETY_ITEM_NAMES)
+    # 計画表は既存5区分と合計のまま、実績の合計行は品種数に合わせます。
+    arrSourceIndexes = [*range(len(SPLIT_VARIETIES)), len(split_varieties_for_year(iYear))]
+    for iBreed, iSourceIndex in enumerate(arrSourceIndexes):
+        iStart = 2 + iSourceIndex * len(STEP0008_VARIETY_ITEM_NAMES)
         for pszItem in STEP0018_ITEM_NAMES:
             arrSource = arrRows[iStart + STEP0008_VARIETY_ITEM_NAMES.index(pszItem)]
             for iMonth in arrMonths:
@@ -19444,8 +19592,10 @@ def read_step0018_processing_actuals(
         "入雛羽数": "入雛羽数", "処理羽数": "出荷羽数", "処理重量": "正味重量",
     }
     dicActual = {item: [[None] * 13 for _ in range(6)] for item in STEP0018_ITEM_NAMES}
-    for iBreed in range(6):
-        iStart = 2 + iBreed * len(arrSourceItems)
+    # 計画表は既存5区分と合計のまま、実績の合計行は品種数に合わせます。
+    arrSourceIndexes = [*range(len(SPLIT_VARIETIES)), len(split_varieties_for_year(iYear))]
+    for iBreed, iSourceIndex in enumerate(arrSourceIndexes):
+        iStart = 2 + iSourceIndex * len(arrSourceItems)
         for pszSourceItem, pszTargetItem in dicSourceTarget.items():
             arrSource = arrRows[iStart + dicSourceItem[pszSourceItem]]
             for iMonth in arrMonths:
@@ -19608,6 +19758,12 @@ def main() -> int:
     objParser = argparse.ArgumentParser(description="Excelの詳細データを集計します。")
     objParser.add_argument("output_tsv_path")
     objParser.add_argument("input_excel_path")
+    objMode = objParser.add_mutually_exclusive_group()
+    objMode.add_argument(
+        "--variety-start", type=int, choices=(1, 2, 3),
+        help="品種No.7の適用開始時期（1: 初登場月、2: 同年1月、3: 翌年1月）",
+    )
+    objMode.add_argument("--variety-start-dialog", action="store_true", help=argparse.SUPPRESS)
     try:
         objArgs = objParser.parse_args()
     except SystemExit as objException:
@@ -19617,7 +19773,9 @@ def main() -> int:
 
     try:
         validate_paths(pszOutputTsvPath, pszInputExcelPath)
-        convert_excel_to_tsv(pszOutputTsvPath, pszInputExcelPath)
+        convert_excel_to_tsv(
+            pszOutputTsvPath, pszInputExcelPath, objArgs.variety_start, objArgs.variety_start_dialog
+        )
         (
             arrMonthlyTsvPaths,
             objFirstYearMonth,
