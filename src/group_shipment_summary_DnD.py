@@ -211,7 +211,10 @@ def run_excel_to_tsv(pszInputExcelPath: str) -> None:
         return
 
     pszOutputTsvPath: str = create_output_path(pszInputExcelPath)
-    arrCommand = [sys.executable, pszScriptPath, pszOutputTsvPath, pszInputExcelPath]
+    arrCommand = [
+        sys.executable, pszScriptPath, pszOutputTsvPath, pszInputExcelPath,
+        "--variety-start-dialog",
+    ]
     try:
         objCompletedProcess: subprocess.CompletedProcess[str] = subprocess.run(
             arrCommand,
@@ -435,6 +438,7 @@ def draw_instruction_text(iWindowHandle: int) -> None:
         "品種No. 2：地養鳥\n"
         "品種No. 1：ブロイラー\n"
         "品種No. 7：ブロイラー(フリー)。明細のグループはフリーです。\n"
+        "No.7が入力にある場合は、初登場月・同年1月・翌年1月から適用開始時期を選択します。\n"
         "step0002品種別TSVは既存4品種に続いて貞光分、外部購入を出力し、No.7の対象年にはNo.7を追加します。\n"
         "該当する明細がない品種も行を出力します。\n"
         "明細がない品種の合計値は0を出力します。\n"

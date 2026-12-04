@@ -927,8 +927,11 @@ def is_free_broiler_producer(pszProducer: str) -> bool:
     return FREE_BROILER_PRODUCER in pszProducer
 
 
-def reporting_variety(arrFields: List[str]) -> Tuple[str, str]:
-    return arrFields[15].strip(" \u3000\t"), arrFields[16].strip(" \u3000\t")
+def reporting_variety(
+    arrFields: List[str], iYear: int, iMonth: int
+) -> Tuple[str, str]:
+    objVariety = (arrFields[15].strip(" \u3000\t"), arrFields[16].strip(" \u3000\t"))
+    return classify_free_broiler(objVariety, arrFields[7], iYear, iMonth)
 
 
 def classify_free_broiler(
@@ -998,7 +1001,7 @@ def aggregate_step0001(
         pszVarietyNumber: str = arrFields[iNumberColumnIndex].strip(" \u3000\t")
         pszVarietyName: str = arrFields[iNameColumnIndex].strip(" \u3000\t")
         if bVariety:
-            pszVarietyNumber, pszVarietyName = reporting_variety(arrFields)
+            pszVarietyNumber, pszVarietyName = reporting_variety(arrFields, iYear, iMonth)
         dicExpectedVarieties: Dict[str, str] = {
             pszName: pszNumber for pszNumber, pszName in arrCategories
         }
@@ -1982,7 +1985,7 @@ def read_variety_converted_discard_weights(
             pszRowContext = pszContext + f"; Line = {iLine}"
             if len(arrFields) != 64:
                 raise_conversion_error("INVALID_VARIETY_WEIGHT_COLUMNS", pszRowContext)
-            objKey = reporting_variety(arrFields)
+            objKey = reporting_variety(arrFields, iYear, iMonth)
             pszRowContext += "; Variety = " + str(objKey)
             try:
                 if (parse_year_month(arrFields[0], arrFields[1], iLine) != (iYear, iMonth)
@@ -18764,8 +18767,8 @@ def choose_free_broiler_start(
                 "FREE_BROILER_INVALID_GROUP", pszLocation + "。グループはNo.4「フリー」にしてください。"
             )
 
-    if objFirstMonth is None or (iChoice is None and not bShowDialog):
-        return objFirstMonth
+    if objFirstMonth is None:
+        return None
 
     iYear, iMonth = objFirstMonth
     if iChoice is None:
@@ -18776,19 +18779,33 @@ def choose_free_broiler_start(
             f"2　初登場した年の1月（{iYear}年1月）\n"
             f"3　初登場した翌年の1月（{iYear + 1}年1月）"
         )
-        import tkinter as tk
-        from tkinter import simpledialog
+        if bShowDialog:
+            import tkinter as tk
+            from tkinter import simpledialog
 
-        objRoot = tk.Tk()
-        objRoot.withdraw()
-        try:
-            objRoot.attributes("-topmost", True)
-            iChoice = simpledialog.askinteger(
-                "品種No.7の適用開始時期", pszPrompt,
-                minvalue=1, maxvalue=3, parent=objRoot,
+            objRoot = tk.Tk()
+            objRoot.withdraw()
+            try:
+                objRoot.attributes("-topmost", True)
+                iChoice = simpledialog.askinteger(
+                    "品種No.7の適用開始時期", pszPrompt,
+                    minvalue=1, maxvalue=3, parent=objRoot,
+                )
+            finally:
+                objRoot.destroy()
+        elif sys.stdin.isatty():
+            try:
+                pszChoice = input(pszPrompt + "\n番号を入力してください（空欄でキャンセル）: ").strip()
+            except (EOFError, KeyboardInterrupt):
+                pszChoice = ""
+            if pszChoice:
+                if pszChoice not in {"1", "2", "3"}:
+                    raise_conversion_error("FREE_BROILER_INVALID_CHOICE", "1～3を指定してください。")
+                iChoice = int(pszChoice)
+        else:
+            raise_conversion_error(
+                "FREE_BROILER_CHOICE_REQUIRED", "--variety-start に 1、2、3 のいずれかを指定してください。"
             )
-        finally:
-            objRoot.destroy()
     if iChoice is None:
         raise_conversion_error(
             "FREE_BROILER_CANCELLED", "品種No.7の適用開始時期の選択がキャンセルされました。"
@@ -19031,7 +19048,7 @@ def convert_excel_to_tsv(
         FREE_BROILER_START = choose_free_broiler_start(
             objFormulaWorksheet, objValueWorksheet, iLastRow, iVarietyChoice, bVarietyDialog,
         )
-        if FREE_BROILER_START is not None and (iVarietyChoice is not None or bVarietyDialog):
+        if FREE_BROILER_START is not None:
             dicCells = corrected_variety_cells(objFormulaWorksheet, objValueWorksheet, iLastRow)
             objBooks.close()
             del objFormulaWorksheet, objValueWorksheet
@@ -20024,7 +20041,7 @@ def main() -> int:
     objMode = objParser.add_mutually_exclusive_group()
     objMode.add_argument(
         "--variety-start", type=int, choices=(1, 2, 3),
-        help="品種修正Excelを作成する場合の適用開始時期（1: 初登場月、2: 同年1月、3: 翌年1月）。省略時は入力明細の品種を使用します。",
+        help="品種No.7の適用開始時期（1: 初登場月、2: 同年1月、3: 翌年1月）",
     )
     objMode.add_argument("--variety-start-dialog", action="store_true", help=argparse.SUPPRESS)
     try:
