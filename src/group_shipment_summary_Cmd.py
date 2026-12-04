@@ -19654,13 +19654,33 @@ def apply_step0018_reference_formatting(pszWorkbookPath: str) -> None:
             "t": Side(style="thin", color=Color(indexed=64)),
             "h": Side(style="hair", color=Color(indexed=64)),
         }
+        dicActualRowOffsets = {}
+        if objWorksheet.max_row == 169 and objWorksheet["A1"].value in (
+            "2026年生鳥 計画・実績対比表", "2026年生鳥 処理 計画・実績対比表",
+        ):
+            # 入雛羽数、出荷・処理羽数、重量の実績欄の6品種行です。
+            dicActualRowOffsets = {
+                iFirstRow + iOffset: iOffset
+                for iFirstRow in (14, 44, 83)
+                for iOffset in range(6)
+            }
         for iRow, pszPatternId in enumerate(arrStyleIds, start=1):
             arrCellStyles = arrPatterns[int(pszPatternId)]
             bOmitTop = iRow in setFreeBroilerRows
             bOmitBottom = iRow + 1 in setFreeBroilerRows
+            iActualRowOffset = dicActualRowOffsets.get(iRow)
             for iColumn, pszStyle in enumerate(arrCellStyles, start=1):
                 objCell = objWorksheet.cell(iRow, iColumn)
                 pszLeft, pszRight, pszTop, pszBottom, pszFill, pszBold = pszStyle
+                if iActualRowOffset is not None and 2 <= iColumn <= 13:
+                    if iColumn >= 3:
+                        pszLeft = "h"
+                    if iColumn == 13:
+                        pszRight = "t"
+                    if 1 <= iActualRowOffset <= 4:
+                        pszTop = "h"
+                    if iActualRowOffset == 5:
+                        pszBottom = "t"
                 objCell.border = Border(
                     left=dicSideStyles[pszLeft],
                     right=dicSideStyles[pszRight],
