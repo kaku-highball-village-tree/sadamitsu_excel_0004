@@ -19609,6 +19609,7 @@ def apply_step0018_reference_formatting(pszWorkbookPath: str) -> None:
             raise_conversion_error("STEP0018_REFERENCE_SHEET_MISSING", pszWorkbookPath)
         objWorksheet = objWorkbook["計画実績対比"]
         arrStyleIds = []
+        setFreeBroilerRows = set()
         iReferenceRow = 0
         for iRow in range(1, objWorksheet.max_row + 1):
             if objWorksheet.cell(iRow, 1).value == FREE_BROILER[1]:
@@ -19616,6 +19617,7 @@ def apply_step0018_reference_formatting(pszWorkbookPath: str) -> None:
                 if not arrStyleIds or objWorksheet.cell(iRow - 1, 1).value != STEP0018_PLAN_NAMES[-1]:
                     break
                 arrStyleIds.append(arrStyleIds[-1])
+                setFreeBroilerRows.add(iRow)
             else:
                 if iReferenceRow >= len(STEP0018_REFERENCE_STYLE_ROW_IDS):
                     break
@@ -19635,14 +19637,16 @@ def apply_step0018_reference_formatting(pszWorkbookPath: str) -> None:
         }
         for iRow, pszPatternId in enumerate(arrStyleIds, start=1):
             arrCellStyles = arrPatterns[int(pszPatternId)]
+            bOmitTop = iRow in setFreeBroilerRows
+            bOmitBottom = iRow + 1 in setFreeBroilerRows
             for iColumn, pszStyle in enumerate(arrCellStyles, start=1):
                 objCell = objWorksheet.cell(iRow, iColumn)
                 pszLeft, pszRight, pszTop, pszBottom, pszFill, pszBold = pszStyle
                 objCell.border = Border(
                     left=dicSideStyles[pszLeft],
                     right=dicSideStyles[pszRight],
-                    top=dicSideStyles[pszTop],
-                    bottom=dicSideStyles[pszBottom],
+                    top=dicSideStyles["-" if bOmitTop else pszTop],
+                    bottom=dicSideStyles["-" if bOmitBottom else pszBottom],
                     diagonal=Side(),
                 )
                 objCell.fill = (
