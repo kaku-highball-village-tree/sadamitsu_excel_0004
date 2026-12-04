@@ -19205,9 +19205,17 @@ def read_step0018_plan_excel(pszPath: str) -> Tuple[int, Dict[str, List[List[Opt
                     raise_conversion_error("STEP0018_INVALID_PLAN_HEADER", objSheet.title + "!" + objTitle.coordinate)
                 dicBreedRows = {}
                 arrNames = STEP0018_PLAN_NAMES + [pszLast]
-                for iRow in range(iTop + 2, iTop + 8):
+                iFirstRow = iTop + 2
+                pszFreeBroiler = normalize_step0018_label(FREE_BROILER[1])
+                if any(
+                    normalize_step0018_label(objSheet.cell(iRow, iLeft).value) == pszFreeBroiler
+                    for iRow in range(iFirstRow, iFirstRow + len(arrNames) + 1)
+                ):
+                    arrNames.insert(-1, FREE_BROILER[1])
+                arrLabels = [normalize_step0018_label(n) for n in arrNames]
+                for iRow in range(iFirstRow, iFirstRow + len(arrNames)):
                     pszName = normalize_step0018_label(objSheet.cell(iRow, iLeft).value)
-                    if pszName not in [normalize_step0018_label(n) for n in arrNames] or pszName in dicBreedRows:
+                    if pszName not in arrLabels or pszName in dicBreedRows:
                         raise_conversion_error("STEP0018_INVALID_PLAN_VARIETY", pszItem + ": " + pszName)
                     arrNumbers = []
                     for iCol in range(iLeft + 1, iLeft + 14):
@@ -19218,22 +19226,25 @@ def read_step0018_plan_excel(pszPath: str) -> Tuple[int, Dict[str, List[List[Opt
                             raise_conversion_error("STEP0018_FORMULA_RESULT_UNAVAILABLE", pszLocation)
                         arrNumbers.append(parse_step0018_number(objValue, pszItem, pszLocation))
                     dicBreedRows[pszName] = arrNumbers
-                dicPlan[pszItem] = [dicBreedRows[normalize_step0018_label(n)] for n in arrNames]
+                dicPlan[pszItem] = [dicBreedRows[pszName] for pszName in arrLabels]
                 if pszLabel == "重量(t)":
                     arrWarnings.append("計画の重量見出しはtですが、今回の計画数値はkgとして使用します。単位換算はしません。")
         if set(dicPlan) != set(STEP0018_ITEM_NAMES):
             raise_conversion_error("STEP0018_PLAN_TABLE_MISSING", "必要な計画5表が揃っていません。")
         for iBreed, arrValues in enumerate(dicPlan["正味重量"]):
+            # No.7の年間計画は入力値を使用し、未入力なら空欄を維持します。
+            if len(dicPlan["正味重量"]) == len(STEP0018_PLAN_NAMES) + 2 and iBreed == len(STEP0018_PLAN_NAMES):
+                continue
             objTotal = sum((v for v in arrValues[:12] if v is not None), Decimal("0"))
             if arrValues[12] != objTotal:
-                pszName = (STEP0018_PLAN_NAMES + ["合計"])[iBreed]
+                pszName = "合計" if iBreed == len(dicPlan["正味重量"]) - 1 else STEP0018_PLAN_NAMES[iBreed]
                 arrWarnings.append(f"年間計画重量補正: {pszName}: {arrValues[12]} → {objTotal} kg")
             arrValues[12] = objTotal
         for pszItem in STEP0018_ITEM_NAMES[:3]:
             for iMonth in range(12):
-                objSum = sum((row[iMonth] for row in dicPlan[pszItem][:5]
+                objSum = sum((row[iMonth] for row in dicPlan[pszItem][:-1]
                               if row[iMonth] is not None), Decimal("0"))
-                if dicPlan[pszItem][5][iMonth] != objSum:
+                if dicPlan[pszItem][-1][iMonth] != objSum:
                     arrWarnings.append(f"計画の品種合計不一致: {pszItem} {iMonth + 1}月")
         return iYear, dicPlan, arrWarnings
     except ConversionError:
@@ -19268,11 +19279,10 @@ def read_step0018_actuals(
         raise_conversion_error("STEP0018_ACTUAL_MONTHS_MISSING", str(iYear))
     pszPath = arrMatching[0]
     arrRows = read_step0013_variety_for_excel(pszPath)
-    dicActual = {item: [[None] * 13 for _ in range(6)] for item in STEP0018_ITEM_NAMES}
-    # 計画表は既存5区分と合計のまま、実績の合計行は品種数に合わせます。
-    arrSourceIndexes = [*range(len(SPLIT_VARIETIES)), len(split_varieties_for_year(iYear))]
-    for iBreed, iSourceIndex in enumerate(arrSourceIndexes):
-        iStart = 2 + iSourceIndex * len(STEP0008_VARIETY_ITEM_NAMES)
+    iActualBreedCount = len(split_varieties_for_year(iYear)) + 1
+    dicActual = {item: [[None] * 13 for _ in range(iActualBreedCount)] for item in STEP0018_ITEM_NAMES}
+    for iBreed in range(iActualBreedCount):
+        iStart = 2 + iBreed * len(STEP0008_VARIETY_ITEM_NAMES)
         for pszItem in STEP0018_ITEM_NAMES:
             arrSource = arrRows[iStart + STEP0008_VARIETY_ITEM_NAMES.index(pszItem)]
             for iMonth in arrMonths:
@@ -19301,6 +19311,17 @@ def create_step0018_rows(
     dicActual: Dict[str, List[List[Optional[Decimal]]]], arrMonths: List[int], arrWarnings: List[str],
 ) -> List[List[str]]:
     arrRows = [[f"{iYear}年生鳥 計画・実績対比表"] + [""] * 13, [""] * 14]
+    iBaseBreedCount = len(STEP0018_PLAN_NAMES)
+    bIncludeFreeBroiler = len(dicActual["入雛羽数"]) == iBaseBreedCount + 2
+    arrBreedNames = STEP0018_PLAN_NAMES + ([FREE_BROILER[1]] if bIncludeFreeBroiler else [])
+    iTotalBreed = len(arrBreedNames)
+    dicAlignedPlan = {}
+    for pszItem, arrPlanRows in dicPlan.items():
+        arrAlignedRows = arrPlanRows[:iBaseBreedCount]
+        if bIncludeFreeBroiler:
+            arrAlignedRows.append(arrPlanRows[iBaseBreedCount] if len(arrPlanRows) > iBaseBreedCount + 1
+                                  else [None] * 13)
+        dicAlignedPlan[pszItem] = arrAlignedRows + [arrPlanRows[-1]]
 
     def warn(pszText: str) -> None:
         if pszText not in arrWarnings:
@@ -19317,8 +19338,8 @@ def create_step0018_rows(
                  arrPeriod: List[int]) -> Optional[Decimal]:
         pszNum, pszDen = (("出荷羽数", "入雛羽数") if pszItem == "育成率"
                           else ("正味重量", "出荷羽数"))
-        return step0018_ratio(total(dicData, pszNum, 5, arrPeriod),
-                              total(dicData, pszDen, 5, arrPeriod))
+        return step0018_ratio(total(dicData, pszNum, iTotalBreed, arrPeriod),
+                              total(dicData, pszDen, iTotalBreed, arrPeriod))
 
     def display(objValue: Optional[Decimal], pszItem: str, bRatio: bool = False) -> str:
         if objValue is None:
@@ -19341,11 +19362,11 @@ def create_step0018_rows(
                 arrValues.append("")
                 continue
             if pszItem in {"育成率", "平均体重"}:
-                objPlan = weighted(dicPlan, pszItem, arrPeriod)
+                objPlan = weighted(dicAlignedPlan, pszItem, arrPeriod)
                 objActual = weighted(dicActual, pszItem, arrPeriod)
             else:
-                objPlan = total(dicPlan, pszItem, 5, arrPeriod)
-                objActual = total(dicActual, pszItem, 5, arrPeriod)
+                objPlan = total(dicAlignedPlan, pszItem, iTotalBreed, arrPeriod)
+                objActual = total(dicActual, pszItem, iTotalBreed, arrPeriod)
             if objPlan is None:
                 warn(f"累積計画不足: {pszItem} {iMonth}月")
             objValue = ((objActual - objPlan if objActual is not None and objPlan is not None else None)
@@ -19363,10 +19384,10 @@ def create_step0018_rows(
             pszTotalLabel = "平均" if bAverage else "合計"
             if pszItem == "平均体重" and pszKind != "計画":
                 pszTotalLabel = "合計"
-            for iBreed, pszBreed in enumerate(STEP0018_PLAN_NAMES + [pszTotalLabel]):
+            for iBreed, pszBreed in enumerate(arrBreedNames + [pszTotalLabel]):
                 arrValues = []
                 for iColumn in range(13):
-                    objPlan = dicPlan[pszItem][iBreed][iColumn]
+                    objPlan = dicAlignedPlan[pszItem][iBreed][iColumn]
                     objActual = dicActual[pszItem][iBreed][iColumn]
                     if pszKind == "計画":
                         objValue = objPlan
@@ -19374,8 +19395,8 @@ def create_step0018_rows(
                         objValue = objActual
                     else:
                         if pszKind == "差引" and iColumn == 12:
-                            objPlan = total(dicPlan, pszItem, iBreed, arrMonths)
-                        if objPlan is None and objActual is not None:
+                            objPlan = total(dicAlignedPlan, pszItem, iBreed, arrMonths)
+                        if objPlan is None and objActual is not None and pszBreed != FREE_BROILER[1]:
                             warn(f"計画不足で比較は空欄: {pszItem} {pszBreed} "
                                  + (f"{iColumn + 1}月" if iColumn < 12 else "合計"))
                         objValue = ((objActual - objPlan if objActual is not None and objPlan is not None else None)
@@ -19557,7 +19578,21 @@ def apply_step0018_reference_formatting(pszWorkbookPath: str) -> None:
         if "計画実績対比" not in objWorkbook.sheetnames:
             raise_conversion_error("STEP0018_REFERENCE_SHEET_MISSING", pszWorkbookPath)
         objWorksheet = objWorkbook["計画実績対比"]
-        if objWorksheet.max_row != 152 or objWorksheet.max_column != 14:
+        arrStyleIds = []
+        iReferenceRow = 0
+        for iRow in range(1, objWorksheet.max_row + 1):
+            if objWorksheet.cell(iRow, 1).value == FREE_BROILER[1]:
+                # 外部購入の直後に追加する品種行には、その行と同じ書式を使います。
+                if not arrStyleIds or objWorksheet.cell(iRow - 1, 1).value != STEP0018_PLAN_NAMES[-1]:
+                    break
+                arrStyleIds.append(arrStyleIds[-1])
+            else:
+                if iReferenceRow >= len(STEP0018_REFERENCE_STYLE_ROW_IDS):
+                    break
+                arrStyleIds.append(STEP0018_REFERENCE_STYLE_ROW_IDS[iReferenceRow])
+                iReferenceRow += 1
+        if (iReferenceRow != len(STEP0018_REFERENCE_STYLE_ROW_IDS)
+                or len(arrStyleIds) != objWorksheet.max_row or objWorksheet.max_column != 14):
             raise_conversion_error(
                 "STEP0018_REFERENCE_LAYOUT_MISMATCH",
                 f"計画実績対比の形式が見本と異なります: {objWorksheet.max_row}行×{objWorksheet.max_column}列",
@@ -19568,7 +19603,7 @@ def apply_step0018_reference_formatting(pszWorkbookPath: str) -> None:
             "t": Side(style="thin", color=Color(indexed=64)),
             "h": Side(style="hair", color=Color(indexed=64)),
         }
-        for iRow, pszPatternId in enumerate(STEP0018_REFERENCE_STYLE_ROW_IDS, start=1):
+        for iRow, pszPatternId in enumerate(arrStyleIds, start=1):
             arrCellStyles = arrPatterns[int(pszPatternId)]
             for iColumn, pszStyle in enumerate(arrCellStyles, start=1):
                 objCell = objWorksheet.cell(iRow, iColumn)
@@ -19799,11 +19834,10 @@ def read_step0018_processing_actuals(
     dicSourceTarget = {
         "入雛羽数": "入雛羽数", "処理羽数": "出荷羽数", "処理重量": "正味重量",
     }
-    dicActual = {item: [[None] * 13 for _ in range(6)] for item in STEP0018_ITEM_NAMES}
-    # 計画表は既存5区分と合計のまま、実績の合計行は品種数に合わせます。
-    arrSourceIndexes = [*range(len(SPLIT_VARIETIES)), len(split_varieties_for_year(iYear))]
-    for iBreed, iSourceIndex in enumerate(arrSourceIndexes):
-        iStart = 2 + iSourceIndex * len(arrSourceItems)
+    iActualBreedCount = len(split_varieties_for_year(iYear)) + 1
+    dicActual = {item: [[None] * 13 for _ in range(iActualBreedCount)] for item in STEP0018_ITEM_NAMES}
+    for iBreed in range(iActualBreedCount):
+        iStart = 2 + iBreed * len(arrSourceItems)
         for pszSourceItem, pszTargetItem in dicSourceTarget.items():
             arrSource = arrRows[iStart + dicSourceItem[pszSourceItem]]
             for iMonth in arrMonths:
