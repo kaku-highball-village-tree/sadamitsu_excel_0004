@@ -211,10 +211,7 @@ def run_excel_to_tsv(pszInputExcelPath: str) -> None:
         return
 
     pszOutputTsvPath: str = create_output_path(pszInputExcelPath)
-    arrCommand = [
-        sys.executable, pszScriptPath, pszOutputTsvPath, pszInputExcelPath,
-        "--variety-start-dialog",
-    ]
+    arrCommand = [sys.executable, pszScriptPath, pszOutputTsvPath, pszInputExcelPath]
     try:
         objCompletedProcess: subprocess.CompletedProcess[str] = subprocess.run(
             arrCommand,
@@ -430,19 +427,20 @@ def draw_instruction_text(iWindowHandle: int) -> None:
         "step0001とstep0002の各ファイルは入力Excelと同じフォルダーに作成します。\n"
         "品種別集計は入力のP列（品種No.）と\n"
         "Q列（品種名）を使って行います。\n"
-        "品種No.と品種名の組み合わせは次の4種類です。\n"
+        "品種No.と品種名の組み合わせは次のとおりです。\n"
         "品種No.と品種名は両方とも一致する必要があります。\n"
         "どちらか一方だけが一致する場合もエラーになります。\n"
         "品種No. 5：阿波尾鶏\n"
         "品種No. 6：赤どり\n"
         "品種No. 2：地養鳥\n"
         "品種No. 1：ブロイラー\n"
-        "step0002品種別TSVは上記4行の後に、ブロイラー(貞光分)、ブロイラー(外部購入)の順で計6行を出力します。\n"
+        "品種No. 7：ブロイラー(フリー)。明細のグループはフリーです。\n"
+        "step0002品種別TSVは既存4品種に続いて貞光分、外部購入を出力し、No.7の対象年にはNo.7を追加します。\n"
         "該当する明細がない品種も行を出力します。\n"
         "明細がない品種の合計値は0を出力します。\n"
         "明細がない品種の平均体重と日齢は空欄です。\n"
         "既存の4品種行はグループを区別せずに合算します。\n"
-        "ブロイラーの契約・直営は貞光分、フリーは外部購入として追加集計します。\n"
+        "品種No.1の契約・直営は貞光分、フリーは外部購入として集計します。\n"
         "品種別TSVのK列とL列には「－」を出力します。\n"
         "貞光分・外部購入の振り分けには入力K列を使い、グループ別集計ではK列・L列の対応を検査します。\n"
         "品種別TSVのA列に年、B列に月を出力します。\n"
@@ -724,7 +722,8 @@ def draw_instruction_text(iWindowHandle: int) -> None:
         "コピーした31行構成のExcelに見本と同じ外枠・縦線・横線を設定して上書き保存し、罫線以外の内容・書式を保持します。\n"
         "同名ファイルがある場合は_02などの連番を付け、元Excelは変更しません。\n"
         "step0015控除廃棄当年表にも空行2行と前年の合計6行を加え、step0016を出力します。\n"
-        "step0018の通常版・処理版は、品種別実績にNo.7の欄がある年にブロイラー(フリー)行を出力します。\n"
+        "step0018の通常版・処理版は、年別の計画または実績にNo.7があればブロイラー(フリー)行を出力します。\n"
+        "2026年の計画は正式名の計画_2026年.xlsxを使用し、6品種の計画の全体値には計画表に記載された合計・平均を使用します。\n"
         "No.7の計画値がない箇所は、計画と対比を空欄にします。\n"
         "項目は入雛羽数・処理羽数・処理重量・平均体重・育成率・稼動日数です。\n"
         "前年欄は前年実績・前年の年表記とし、2022年は前年行を追加しません。\n"

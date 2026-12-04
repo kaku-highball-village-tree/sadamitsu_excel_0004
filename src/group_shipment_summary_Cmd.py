@@ -927,11 +927,8 @@ def is_free_broiler_producer(pszProducer: str) -> bool:
     return FREE_BROILER_PRODUCER in pszProducer
 
 
-def reporting_variety(
-    arrFields: List[str], iYear: int, iMonth: int
-) -> Tuple[str, str]:
-    objVariety = (arrFields[15].strip(" \u3000\t"), arrFields[16].strip(" \u3000\t"))
-    return classify_free_broiler(objVariety, arrFields[7], iYear, iMonth)
+def reporting_variety(arrFields: List[str]) -> Tuple[str, str]:
+    return arrFields[15].strip(" \u3000\t"), arrFields[16].strip(" \u3000\t")
 
 
 def classify_free_broiler(
@@ -1001,7 +998,7 @@ def aggregate_step0001(
         pszVarietyNumber: str = arrFields[iNumberColumnIndex].strip(" \u3000\t")
         pszVarietyName: str = arrFields[iNameColumnIndex].strip(" \u3000\t")
         if bVariety:
-            pszVarietyNumber, pszVarietyName = reporting_variety(arrFields, iYear, iMonth)
+            pszVarietyNumber, pszVarietyName = reporting_variety(arrFields)
         dicExpectedVarieties: Dict[str, str] = {
             pszName: pszNumber for pszNumber, pszName in arrCategories
         }
@@ -1985,7 +1982,7 @@ def read_variety_converted_discard_weights(
             pszRowContext = pszContext + f"; Line = {iLine}"
             if len(arrFields) != 64:
                 raise_conversion_error("INVALID_VARIETY_WEIGHT_COLUMNS", pszRowContext)
-            objKey = reporting_variety(arrFields, iYear, iMonth)
+            objKey = reporting_variety(arrFields)
             pszRowContext += "; Variety = " + str(objKey)
             try:
                 if (parse_year_month(arrFields[0], arrFields[1], iLine) != (iYear, iMonth)
@@ -18762,8 +18759,13 @@ def choose_free_broiler_start(
         if objFirstMonth is None or objMonth < objFirstMonth:
             objFirstMonth = objMonth
 
-    if objFirstMonth is None:
-        return None
+        if (cell_text(iRow, 11), cell_text(iRow, 12)) != GROUPS[2]:
+            raise_conversion_error(
+                "FREE_BROILER_INVALID_GROUP", pszLocation + "。グループはNo.4「フリー」にしてください。"
+            )
+
+    if objFirstMonth is None or (iChoice is None and not bShowDialog):
+        return objFirstMonth
 
     iYear, iMonth = objFirstMonth
     if iChoice is None:
@@ -18774,33 +18776,19 @@ def choose_free_broiler_start(
             f"2　初登場した年の1月（{iYear}年1月）\n"
             f"3　初登場した翌年の1月（{iYear + 1}年1月）"
         )
-        if bShowDialog:
-            import tkinter as tk
-            from tkinter import simpledialog
+        import tkinter as tk
+        from tkinter import simpledialog
 
-            objRoot = tk.Tk()
-            objRoot.withdraw()
-            try:
-                objRoot.attributes("-topmost", True)
-                iChoice = simpledialog.askinteger(
-                    "品種No.7の適用開始時期", pszPrompt,
-                    minvalue=1, maxvalue=3, parent=objRoot,
-                )
-            finally:
-                objRoot.destroy()
-        elif sys.stdin.isatty():
-            try:
-                pszChoice = input(pszPrompt + "\n番号を入力してください（空欄でキャンセル）: ").strip()
-            except (EOFError, KeyboardInterrupt):
-                pszChoice = ""
-            if pszChoice:
-                if pszChoice not in {"1", "2", "3"}:
-                    raise_conversion_error("FREE_BROILER_INVALID_CHOICE", "1～3を指定してください。")
-                iChoice = int(pszChoice)
-        else:
-            raise_conversion_error(
-                "FREE_BROILER_CHOICE_REQUIRED", "--variety-start に 1、2、3 のいずれかを指定してください。"
+        objRoot = tk.Tk()
+        objRoot.withdraw()
+        try:
+            objRoot.attributes("-topmost", True)
+            iChoice = simpledialog.askinteger(
+                "品種No.7の適用開始時期", pszPrompt,
+                minvalue=1, maxvalue=3, parent=objRoot,
             )
+        finally:
+            objRoot.destroy()
     if iChoice is None:
         raise_conversion_error(
             "FREE_BROILER_CANCELLED", "品種No.7の適用開始時期の選択がキャンセルされました。"
@@ -19043,7 +19031,7 @@ def convert_excel_to_tsv(
         FREE_BROILER_START = choose_free_broiler_start(
             objFormulaWorksheet, objValueWorksheet, iLastRow, iVarietyChoice, bVarietyDialog,
         )
-        if FREE_BROILER_START is not None:
+        if FREE_BROILER_START is not None and (iVarietyChoice is not None or bVarietyDialog):
             dicCells = corrected_variety_cells(objFormulaWorksheet, objValueWorksheet, iLastRow)
             objBooks.close()
             del objFormulaWorksheet, objValueWorksheet
@@ -19231,13 +19219,21 @@ def read_step0018_plan_excel(pszPath: str) -> Tuple[int, Dict[str, List[List[Opt
                     arrWarnings.append("計画の重量見出しはtですが、今回の計画数値はkgとして使用します。単位換算はしません。")
         if set(dicPlan) != set(STEP0018_ITEM_NAMES):
             raise_conversion_error("STEP0018_PLAN_TABLE_MISSING", "必要な計画5表が揃っていません。")
-        for iBreed, arrValues in enumerate(dicPlan["正味重量"]):
-            # No.7の年間計画は入力値を使用し、未入力なら空欄を維持します。
-            if len(dicPlan["正味重量"]) == len(STEP0018_PLAN_NAMES) + 2 and iBreed == len(STEP0018_PLAN_NAMES):
+        arrWeightRows = dicPlan["正味重量"]
+        bFreeBroilerWeight = len(arrWeightRows) == len(STEP0018_PLAN_NAMES) + 2
+        for iBreed, arrValues in enumerate(arrWeightRows):
+            if bFreeBroilerWeight and iBreed == len(STEP0018_PLAN_NAMES):
                 continue
             objTotal = sum((v for v in arrValues[:12] if v is not None), Decimal("0"))
+            bTotalRow = iBreed == len(arrWeightRows) - 1
+            if bTotalRow and bFreeBroilerWeight:
+                if arrValues[12] != objTotal:
+                    arrWarnings.append(
+                        f"年間計画重量不一致: 合計欄 {arrValues[12]} kg、月別合計 {objTotal} kg（合計欄を使用）"
+                    )
+                continue
             if arrValues[12] != objTotal:
-                pszName = "合計" if iBreed == len(dicPlan["正味重量"]) - 1 else STEP0018_PLAN_NAMES[iBreed]
+                pszName = "合計" if bTotalRow else STEP0018_PLAN_NAMES[iBreed]
                 arrWarnings.append(f"年間計画重量補正: {pszName}: {arrValues[12]} → {objTotal} kg")
             arrValues[12] = objTotal
         for pszItem in STEP0018_ITEM_NAMES[:3]:
@@ -19245,7 +19241,10 @@ def read_step0018_plan_excel(pszPath: str) -> Tuple[int, Dict[str, List[List[Opt
                 objSum = sum((row[iMonth] for row in dicPlan[pszItem][:-1]
                               if row[iMonth] is not None), Decimal("0"))
                 if dicPlan[pszItem][-1][iMonth] != objSum:
-                    arrWarnings.append(f"計画の品種合計不一致: {pszItem} {iMonth + 1}月")
+                    arrWarnings.append(
+                        f"計画の品種合計不一致: {pszItem} {iMonth + 1}月 "
+                        f"合計欄 {dicPlan[pszItem][-1][iMonth]}、品種明細合計 {objSum}（合計欄を使用）"
+                    )
         return iYear, dicPlan, arrWarnings
     except ConversionError:
         raise
@@ -19312,7 +19311,21 @@ def create_step0018_rows(
 ) -> List[List[str]]:
     arrRows = [[f"{iYear}年生鳥 計画・実績対比表"] + [""] * 13, [""] * 14]
     iBaseBreedCount = len(STEP0018_PLAN_NAMES)
-    bIncludeFreeBroiler = len(dicActual["入雛羽数"]) == iBaseBreedCount + 2
+    bFreeBroilerActual = len(dicActual["入雛羽数"]) == iBaseBreedCount + 2
+    bFreeBroilerPlan = any(len(arrItemRows) == iBaseBreedCount + 2 for arrItemRows in dicPlan.values())
+    bIncludeFreeBroiler = bFreeBroilerActual or bFreeBroilerPlan
+    if bFreeBroilerPlan and not bFreeBroilerActual:
+        # 実績を集計済みの月だけ、明細のない品種の羽数・重量を0にします。
+        arrEmptyActual = [
+            Decimal("0") if iMonth in arrMonths or iMonth == 13 else None for iMonth in range(1, 14)
+        ]
+        dicActual = {
+            pszItem: arrItemRows[:-1] + [
+                arrEmptyActual if pszItem in STEP0018_ITEM_NAMES[:3] else [None] * 13,
+                arrItemRows[-1],
+            ]
+            for pszItem, arrItemRows in dicActual.items()
+        }
     arrBreedNames = STEP0018_PLAN_NAMES + ([FREE_BROILER[1]] if bIncludeFreeBroiler else [])
     iTotalBreed = len(arrBreedNames)
     dicAlignedPlan = {}
@@ -19748,7 +19761,11 @@ def create_step0018_files(
     for pszName in os.listdir(pszDirectory):
         objMatch = re.fullmatch(r"計画_([0-9]{4})年(.*)\.xlsx", pszName)
         if objMatch:
-            dicPlanFiles.setdefault(int(objMatch.group(1)), []).append(
+            iPlanYear = int(objMatch.group(1))
+            if (pszName == "計画_2026年_no7なし.xlsx"
+                    and os.path.isfile(os.path.join(pszDirectory, "計画_2026年.xlsx"))):
+                continue
+            dicPlanFiles.setdefault(iPlanYear, []).append(
                 (os.path.join(pszDirectory, pszName), objMatch.group(2) == "")
             )
 
@@ -19959,7 +19976,11 @@ def create_step0018_processing_files(
     for pszName in os.listdir(pszDirectory):
         objMatch = re.fullmatch(r"計画_([0-9]{4})年(.*)\.xlsx", pszName)
         if objMatch:
-            dicPlanFiles.setdefault(int(objMatch.group(1)), []).append(
+            iPlanYear = int(objMatch.group(1))
+            if (pszName == "計画_2026年_no7なし.xlsx"
+                    and os.path.isfile(os.path.join(pszDirectory, "計画_2026年.xlsx"))):
+                continue
+            dicPlanFiles.setdefault(iPlanYear, []).append(
                 (os.path.join(pszDirectory, pszName), objMatch.group(2) == "")
             )
     arrCreatedPaths: List[str] = []
@@ -20003,7 +20024,7 @@ def main() -> int:
     objMode = objParser.add_mutually_exclusive_group()
     objMode.add_argument(
         "--variety-start", type=int, choices=(1, 2, 3),
-        help="品種No.7の適用開始時期（1: 初登場月、2: 同年1月、3: 翌年1月）",
+        help="品種修正Excelを作成する場合の適用開始時期（1: 初登場月、2: 同年1月、3: 翌年1月）。省略時は入力明細の品種を使用します。",
     )
     objMode.add_argument("--variety-start-dialog", action="store_true", help=argparse.SUPPRESS)
     try:
