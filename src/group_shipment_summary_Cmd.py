@@ -18719,6 +18719,34 @@ def create_step0013_group_files(arrStep0012Paths: List[str]) -> List[str]:
     return arrCreatedPaths
 
 
+def ask_free_broiler_start(pszMessage: str, arrChoices: Tuple[str, ...]) -> Optional[int]:
+    import tkinter as tk
+    from tkinter import simpledialog, ttk
+
+    class FreeBroilerStartDialog(simpledialog.Dialog):
+        def body(self, objParent: tk.Widget) -> tk.Widget:
+            ttk.Label(objParent, text=pszMessage, justify="left").pack(anchor="w")
+            self.objChoice = tk.IntVar(master=self, value=1)
+            objChoices = ttk.Frame(objParent)
+            objChoices.pack(anchor="w", pady=(8, 0))
+            for iNumber, pszChoice in enumerate(arrChoices, start=1):
+                ttk.Radiobutton(
+                    objChoices, text=pszChoice, variable=self.objChoice, value=iNumber,
+                ).pack(anchor="w")
+            return objChoices.winfo_children()[0]
+
+        def apply(self) -> None:
+            self.result = self.objChoice.get()
+
+    objRoot = tk.Tk()
+    objRoot.withdraw()
+    try:
+        objRoot.attributes("-topmost", True)
+        return FreeBroilerStartDialog(objRoot, title="品種No.7の適用開始時期").result
+    finally:
+        objRoot.destroy()
+
+
 def choose_free_broiler_start(
     objFormulaWorksheet: Any,
     objValueWorksheet: Any,
@@ -18772,28 +18800,19 @@ def choose_free_broiler_start(
 
     iYear, iMonth = objFirstMonth
     if iChoice is None:
-        pszPrompt = (
+        pszMessage = (
             f"品種No.7「{FREE_BROILER[1]}」の初登場は{iYear}年{iMonth}月です。\n"
-            "カワフジに適用する開始時期を選んでください。\n\n"
-            f"1　初登場月（{iYear}年{iMonth}月）\n"
-            f"2　初登場した年の1月（{iYear}年1月）\n"
-            f"3　初登場した翌年の1月（{iYear + 1}年1月）"
+            "カワフジに適用する開始時期を選んでください。"
+        )
+        arrChoices = (
+            f"1　初登場月（{iYear}年{iMonth}月）",
+            f"2　初登場した年の1月（{iYear}年1月）",
+            f"3　初登場した翌年の1月（{iYear + 1}年1月）",
         )
         if bShowDialog:
-            import tkinter as tk
-            from tkinter import simpledialog
-
-            objRoot = tk.Tk()
-            objRoot.withdraw()
-            try:
-                objRoot.attributes("-topmost", True)
-                iChoice = simpledialog.askinteger(
-                    "品種No.7の適用開始時期", pszPrompt,
-                    minvalue=1, maxvalue=3, parent=objRoot,
-                )
-            finally:
-                objRoot.destroy()
+            iChoice = ask_free_broiler_start(pszMessage, arrChoices)
         elif sys.stdin.isatty():
+            pszPrompt = pszMessage + "\n\n" + "\n".join(arrChoices)
             try:
                 pszChoice = input(pszPrompt + "\n番号を入力してください（空欄でキャンセル）: ").strip()
             except (EOFError, KeyboardInterrupt):
