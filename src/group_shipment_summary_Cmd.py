@@ -18747,6 +18747,13 @@ def ask_free_broiler_start(pszMessage: str, arrChoices: Tuple[str, ...]) -> Opti
         objRoot.destroy()
 
 
+def normalize_free_broiler_name(pszName: str) -> str:
+    """半角カタカナと全角括弧の幅を、品種No.7の規定表記にそろえます。"""
+    return re.sub(
+        r"[ｦ-ﾟ]+|[（）]", lambda objMatch: unicodedata.normalize("NFKC", objMatch.group()), pszName,
+    )
+
+
 def choose_free_broiler_start(
     objFormulaWorksheet: Any,
     objValueWorksheet: Any,
@@ -18783,7 +18790,7 @@ def choose_free_broiler_start(
             raise_conversion_error(
                 "FREE_BROILER_INVALID_PRODUCER", pszLocation + "。品種No.7を使用できる生産者はカワフジのみです。"
             )
-        if cell_text(iRow, 17) != FREE_BROILER[1]:
+        if normalize_free_broiler_name(cell_text(iRow, 17)) != FREE_BROILER[1]:
             raise_conversion_error(
                 "FREE_BROILER_INVALID_NAME", pszLocation + f"。品種名（Q列）は「{FREE_BROILER[1]}」にしてください。"
             )
@@ -18877,20 +18884,23 @@ def corrected_variety_cells(
         pszProducer = cell_text(iRow, 8)
         if not is_free_broiler_producer(pszProducer):
             continue
-        objVariety = (pszNumber, cell_text(iRow, 17))
+        pszName = cell_text(iRow, 17)
+        pszNormalizedName = normalize_free_broiler_name(pszName) if pszNumber == FREE_BROILER[0] else pszName
+        objVariety = (pszNumber, pszNormalizedName)
         if objVariety not in (VARIETIES[3], FREE_BROILER):
             continue
         iYear, iMonth = parse_year_month(cell_text(iRow, 1), cell_text(iRow, 2), iRow)
         objCorrected = classify_free_broiler(objVariety, pszProducer, iYear, iMonth)
-        if objCorrected == objVariety:
+        if objCorrected == (pszNumber, pszName):
             continue
         pszNewNumber, pszNewName = objCorrected
-        objNumberCell = objFormulaWorksheet.cell(iRow, 16)
-        bWriteNumber = (
-            objValueWorksheet.cell(iRow, 16).data_type == "n"
-            and format_cell_value(objNumberCell, int(pszNewNumber)).strip() == pszNewNumber
-        )
-        dicCells[f"P{iRow}"] = (pszNewNumber, bWriteNumber)
+        if pszNewNumber != pszNumber:
+            objNumberCell = objFormulaWorksheet.cell(iRow, 16)
+            bWriteNumber = (
+                objValueWorksheet.cell(iRow, 16).data_type == "n"
+                and format_cell_value(objNumberCell, int(pszNewNumber)).strip() == pszNewNumber
+            )
+            dicCells[f"P{iRow}"] = (pszNewNumber, bWriteNumber)
         dicCells[f"Q{iRow}"] = (pszNewName, False)
     return dicCells
 
